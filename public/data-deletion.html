@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Data Deletion Instructions — Gym Management SaaS</title>
+  <meta name="description" content="Data Deletion Instructions for Gym Management SaaS. Official procedures for requesting user and member data deletion or account removal under Meta WhatsApp Platform Policies.">
+  <style>
+    :root {
+      --bg: #f8faf9;
+      --card-bg: #ffffff;
+      --text: #192721;
+      --muted: #4e6157;
+      --border: #d7e0db;
+      --forest: #14452f;
+      --forest-light: #eaf1ed;
+      --green-bg: #f0fdf4;
+      --green-border: #bbf7d0;
+      --green-text: #166534;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+      --amber-text: #92400e;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      padding: 2rem 1rem;
+    }
+
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 4px 12px rgba(20, 69, 47, 0.04);
+      overflow: hidden;
+    }
+
+    header {
+      padding: 2rem;
+      border-bottom: 1px solid var(--border);
+      background: #fafcfb;
+    }
+
+    .top-nav {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .brand-badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--forest);
+      background: var(--forest-light);
+      padding: 0.25rem 0.6rem;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+    }
+
+    .header-nav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem;
+      font-size: 0.85rem;
+    }
+
+    .header-nav a {
+      color: var(--forest);
+      text-decoration: none;
+      padding: 0.3rem 0.65rem;
+      border-radius: 4px;
+      font-weight: 500;
+      transition: background 0.15s ease;
+    }
+
+    .header-nav a:hover {
+      background: var(--forest-light);
+      text-decoration: none;
+    }
+
+    .header-nav a.active {
+      background: var(--forest);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .header-nav a.nav-btn {
+      border: 1px solid var(--forest);
+    }
+
+    h1 {
+      font-size: 2rem;
+      font-weight: 800;
+      color: var(--forest);
+      letter-spacing: -0.02em;
+      margin-bottom: 0.5rem;
+    }
+
+    .subtitle {
+      font-size: 1rem;
+      color: var(--muted);
+      margin-bottom: 0.75rem;
+    }
+
+    .meta-bar {
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+
+    .content {
+      padding: 2rem;
+    }
+
+    section {
+      margin-bottom: 2.25rem;
+    }
+
+    h2 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      color: var(--forest);
+      margin-bottom: 0.75rem;
+      border-bottom: 1px solid var(--forest-light);
+      padding-bottom: 0.4rem;
+    }
+
+    h3 {
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: var(--forest);
+      margin-bottom: 0.5rem;
+    }
+
+    p {
+      margin-bottom: 0.85rem;
+      color: var(--text);
+    }
+
+    .card-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1.25rem;
+      margin-top: 1rem;
+    }
+
+    @media (min-width: 680px) {
+      .card-grid {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      background: #fafcfb;
+      padding: 1.25rem;
+      border-radius: 6px;
+    }
+
+    .card p {
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    ol, ul {
+      margin-left: 1.25rem;
+      margin-bottom: 0.85rem;
+      font-size: 0.9rem;
+    }
+
+    li {
+      margin-bottom: 0.4rem;
+    }
+
+    .step-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+      margin-top: 1rem;
+    }
+
+    .step-item {
+      border: 1px solid var(--border);
+      background: #fafcfb;
+      padding: 1rem 1.25rem;
+      border-radius: 6px;
+    }
+
+    .step-title {
+      font-weight: 700;
+      font-size: 0.95rem;
+      color: var(--forest);
+      margin-bottom: 0.25rem;
+    }
+
+    .step-desc {
+      font-size: 0.875rem;
+      color: var(--muted);
+      margin-bottom: 0;
+    }
+
+    .comparison-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1rem;
+      margin-top: 1rem;
+    }
+
+    @media (min-width: 680px) {
+      .comparison-grid {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .status-card {
+      padding: 1.25rem;
+      border-radius: 6px;
+      font-size: 0.875rem;
+    }
+
+    .status-card.eligible {
+      background: var(--green-bg);
+      border: 1px solid var(--green-border);
+      color: var(--green-text);
+    }
+
+    .status-card.retained {
+      background: var(--amber-bg);
+      border: 1px solid var(--amber-border);
+      color: var(--amber-text);
+    }
+
+    .status-card strong {
+      display: block;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 0.5rem;
+    }
+
+    .status-card ul {
+      color: var(--text);
+    }
+
+    .contact-box {
+      border: 1px solid var(--border);
+      background: #fafcfb;
+      padding: 1.25rem;
+      border-radius: 6px;
+      font-size: 0.9rem;
+    }
+
+    .contact-box a {
+      color: var(--forest);
+      font-weight: 700;
+      text-decoration: underline;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 1.25rem 2rem;
+      background: #fafcfb;
+      font-size: 0.8rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    footer nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+
+    footer nav a {
+      color: var(--forest);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    footer nav a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="top-nav">
+        <div class="brand-badge">Gym Management SaaS</div>
+        <nav class="header-nav">
+          <a href="/privacy-policy.html">Privacy Policy</a>
+          <a href="/terms.html">Terms of Service</a>
+          <a href="/data-deletion.html" class="active">Data Deletion</a>
+          <a href="/login" class="nav-btn">Admin Login</a>
+        </nav>
+      </div>
+      <h1>Data Deletion Instructions</h1>
+      <p class="subtitle">Instructions and guidelines for Gym Owners, Administrators, and Members on requesting data deletion or account removal under Meta WhatsApp Platform Policies.</p>
+      <div class="meta-bar">Last Updated: September 2026 &bull; Format: Static HTML (No JavaScript Required)</div>
+    </header>
+
+    <div class="content">
+      <!-- 1. Overview & Operational Realities -->
+      <section>
+        <h2>1. Overview &amp; Operational Realities</h2>
+        <p>
+          In accordance with applicable privacy principles and Meta WhatsApp Platform Policies, <strong>Gym Management SaaS</strong> provides a mechanism for individuals and gym administrators to request the deletion or removal of their personal data.
+        </p>
+        <p>
+          Requests are reviewed and processed manually by our administrative team upon verified submission. Some records may be retained where reasonably necessary for legal, accounting, fraud-prevention, security, or regulatory obligations.
+        </p>
+      </section>
+
+      <!-- 2. How to Request Deletion -->
+      <section>
+        <h2>2. How to Request Deletion</h2>
+        <p>Depending on whether you are an enrolled gym member or a gym owner/administrator, follow the designated procedure below:</p>
+        
+        <div class="card-grid">
+          <div class="card">
+            <h3>A. For Gym Members</h3>
+            <p>If you are an enrolled gym member whose phone number and membership records are managed by a facility utilizing Gym Management SaaS (such as Iron Paradise):</p>
+            <ol>
+              <li>Contact your gym administrator directly to remove your profile from their member roster; <strong>OR</strong></li>
+              <li>Email our verified administrative contact at <a href="mailto:tkdheer@gmail.com" style="color: var(--forest); font-weight: 600;">tkdheer@gmail.com</a> with the subject <code>Member Data Deletion Request</code>.</li>
+              <li>Include your registered mobile number and the specific name of your gym facility.</li>
+            </ol>
+          </div>
+
+          <div class="card">
+            <h3>B. For Gym Owners &amp; Administrators</h3>
+            <p>If you are an active gym owner or administrator seeking closure of your facility account and associated data:</p>
+            <ol>
+              <li>Submit an email from your verified administrator email address to <a href="mailto:tkdheer@gmail.com" style="color: var(--forest); font-weight: 600;">tkdheer@gmail.com</a>.</li>
+              <li>Specify your registered Gym Name, Admin Account Email, and reason for closure.</li>
+              <li>Our team will verify ownership and process the removal of active staff accounts and member records.</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Handling Process -->
+      <section>
+        <h2>3. How Requests Are Handled</h2>
+        <p>Each verified request follows an administrative workflow:</p>
+
+        <div class="step-list">
+          <div class="step-item">
+            <div class="step-title">Step 1: Identity &amp; Authorization Verification</div>
+            <p class="step-desc">We verify that the request originates from the legitimate owner of the account or registered phone number to prevent unauthorized removal of gym records.</p>
+          </div>
+
+          <div class="step-item">
+            <div class="step-title">Step 2: Manual Review &amp; Database Removal / Anonymization</div>
+            <p class="step-desc">Technical administrators review the account and remove or anonymize active member profiles, telephone numbers, message histories, and user credentials from active production systems.</p>
+          </div>
+
+          <div class="step-item">
+            <div class="step-title">Step 3: Written Status Confirmation</div>
+            <p class="step-desc">Following processing, written confirmation is sent to the requester documenting the actions taken and clarifying any records retained for accounting or regulatory compliance.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Scope of Erasure vs. Necessary Retention -->
+      <section>
+        <h2>4. Scope of Erasure vs. Necessary Retention</h2>
+        <p>To maintain transparency regarding what data is erased versus retained:</p>
+
+        <div class="comparison-grid">
+          <div class="status-card eligible">
+            <strong>Eligible for Erasure:</strong>
+            <ul>
+              <li>Member names, profile dates, and mobile phone numbers.</li>
+              <li>Operational messaging histories and delivery receipts.</li>
+              <li>Staff user login credentials and active session authentication tokens.</li>
+              <li>Member photo records and subscription tier associations.</li>
+            </ul>
+          </div>
+
+          <div class="status-card retained">
+            <strong>Retention Scope:</strong>
+            <ul>
+              <li>Logged payment ledger entries, transaction amounts, payment methods, and receipt identifiers.</li>
+              <li>Administrative audit logs required for security and fraud prevention.</li>
+              <li>Some records may be retained where reasonably necessary for legal, accounting, fraud-prevention, security, or regulatory obligations.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Official Contact -->
+      <section>
+        <h2>5. Official Data Deletion Contact</h2>
+        <p>All data removal requests should be sent directly to our verified administrative contact:</p>
+        <div class="contact-box">
+          <p><strong>Gym Management SaaS Administrative Desk</strong></p>
+          <p>Verified Administrative Contact: <a href="mailto:tkdheer@gmail.com">tkdheer@gmail.com</a></p>
+        </div>
+      </section>
+    </div>
+
+    <footer>
+      <div>&copy; 2026 Gym Management SaaS. All rights reserved.</div>
+      <nav>
+        <a href="/privacy-policy.html">Privacy Policy</a>
+        <a href="/terms.html">Terms of Service</a>
+        <a href="/data-deletion.html">Data Deletion</a>
+        <a href="/login">Admin Login</a>
+      </nav>
+    </footer>
+  </div>
+</body>
+</html>

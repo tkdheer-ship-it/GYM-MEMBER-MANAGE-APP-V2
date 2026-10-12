@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy — Gym Management SaaS</title>
+  <meta name="description" content="Privacy Policy for Gym Management SaaS. Explaining data collection, member records, payment ledger histories, and WhatsApp messaging integrations.">
+  <style>
+    :root {
+      --bg: #f8faf9;
+      --card-bg: #ffffff;
+      --text: #192721;
+      --muted: #4e6157;
+      --border: #d7e0db;
+      --forest: #14452f;
+      --forest-light: #eaf1ed;
+      --green-bg: #f0fdf4;
+      --green-border: #bbf7d0;
+      --green-text: #166534;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      padding: 2rem 1rem;
+    }
+
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 4px 12px rgba(20, 69, 47, 0.04);
+      overflow: hidden;
+    }
+
+    header {
+      padding: 2rem;
+      border-bottom: 1px solid var(--border);
+      background: #fafcfb;
+    }
+
+    .top-nav {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .brand-badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--forest);
+      background: var(--forest-light);
+      padding: 0.25rem 0.6rem;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+    }
+
+    .header-nav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem;
+      font-size: 0.85rem;
+    }
+
+    .header-nav a {
+      color: var(--forest);
+      text-decoration: none;
+      padding: 0.3rem 0.65rem;
+      border-radius: 4px;
+      font-weight: 500;
+      transition: background 0.15s ease;
+    }
+
+    .header-nav a:hover {
+      background: var(--forest-light);
+      text-decoration: none;
+    }
+
+    .header-nav a.active {
+      background: var(--forest);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .header-nav a.nav-btn {
+      border: 1px solid var(--forest);
+    }
+
+    h1 {
+      font-size: 2rem;
+      font-weight: 800;
+      color: var(--forest);
+      letter-spacing: -0.02em;
+      margin-bottom: 0.5rem;
+    }
+
+    .subtitle {
+      font-size: 1rem;
+      color: var(--muted);
+      margin-bottom: 0.75rem;
+    }
+
+    .meta-bar {
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+
+    .content {
+      padding: 2rem;
+    }
+
+    section {
+      margin-bottom: 2.25rem;
+    }
+
+    h2 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      color: var(--forest);
+      margin-bottom: 0.75rem;
+      border-bottom: 1px solid var(--forest-light);
+      padding-bottom: 0.4rem;
+    }
+
+    h3 {
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: var(--forest);
+      margin-bottom: 0.5rem;
+    }
+
+    p {
+      margin-bottom: 0.85rem;
+      color: var(--text);
+    }
+
+    .card-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1.25rem;
+      margin-top: 1rem;
+    }
+
+    @media (min-width: 680px) {
+      .card-grid {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      background: #fafcfb;
+      padding: 1.25rem;
+      border-radius: 6px;
+    }
+
+    .card p {
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    ol, ul {
+      margin-left: 1.25rem;
+      margin-bottom: 0.85rem;
+      font-size: 0.9rem;
+    }
+
+    li {
+      margin-bottom: 0.4rem;
+    }
+
+    .info-box {
+      border: 1px solid var(--border);
+      background: #fafcfb;
+      padding: 1.25rem;
+      border-radius: 6px;
+      margin-top: 0.85rem;
+      font-size: 0.9rem;
+    }
+
+    .info-box strong {
+      color: var(--forest);
+    }
+
+    .contact-box {
+      border: 1px solid var(--border);
+      background: #fafcfb;
+      padding: 1.25rem;
+      border-radius: 6px;
+      font-size: 0.9rem;
+    }
+
+    .contact-box a {
+      color: var(--forest);
+      font-weight: 700;
+      text-decoration: underline;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 1.25rem 2rem;
+      background: #fafcfb;
+      font-size: 0.8rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    footer nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+
+    footer nav a {
+      color: var(--forest);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    footer nav a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="top-nav">
+        <div class="brand-badge">Gym Management SaaS</div>
+        <nav class="header-nav">
+          <a href="/privacy-policy.html" class="active">Privacy Policy</a>
+          <a href="/terms.html">Terms of Service</a>
+          <a href="/data-deletion.html">Data Deletion</a>
+          <a href="/login" class="nav-btn">Admin Login</a>
+        </nav>
+      </div>
+      <h1>Privacy Policy</h1>
+      <p class="subtitle">How Gym Management SaaS collects, processes, and protects gym administration data, membership records, payment histories, and transactional notifications.</p>
+      <div class="meta-bar">Last Updated: September 2026 &bull; Format: Static HTML (No JavaScript Required)</div>
+    </header>
+
+    <div class="content">
+      <!-- 1. Overview & Service Scope -->
+      <section>
+        <h2>1. Overview &amp; Service Scope</h2>
+        <p>
+          <strong>Gym Management SaaS</strong> ("we", "our", or "the Platform") operates a multi-tenant cloud-based gym management platform designed for gym owners and administrators ("Gym Administrators") to organize memberships, record subscription payment ledger entries, manage dues, and dispatch transactional notifications to enrolled gym members ("Members"). Tenant facilities (such as Iron Paradise) utilize this platform to manage their day-to-day administrative operations.
+        </p>
+        <p>
+          This Privacy Policy explains what personal information is collected when Gym Administrators register and operate an account, how Member information is processed on behalf of gyms, and how our messaging integration handles transactional communications.
+        </p>
+      </section>
+
+      <!-- 2. Information We Collect -->
+      <section>
+        <h2>2. Information We Collect</h2>
+        <div class="card-grid">
+          <div class="card">
+            <h3>A. Gym &amp; Administrator Data</h3>
+            <ul>
+              <li>Gym facility name, unique identifier, and operational status.</li>
+              <li>Administrator name and administrative email address.</li>
+              <li>Encrypted account credentials (protected using salted cryptographic hashing before database storage; plain-text passwords are never stored).</li>
+              <li>Administrative role permissions and active authenticated session tokens.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <h3>B. Member Records (Stored by Gym)</h3>
+            <ul>
+              <li>Member full name.</li>
+              <li>Recipient mobile telephone number formatted for regional mobile networks.</li>
+              <li>Membership plan tier, start date, and expiry or renewal due date.</li>
+              <li>Membership status (such as Active, Overdue, or Inactive).</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Membership & Payment Records -->
+      <section>
+        <h2>3. Membership &amp; Payment Records</h2>
+        <p>
+          Gym Administrators log payment transactions directly into the application. For each logged transaction, the platform records:
+        </p>
+        <ul>
+          <li>Payment amount, payment date, and transaction identifier.</li>
+          <li>Payment mode (such as Cash, UPI, or Card).</li>
+          <li>Membership subscription billing cycle dates and administrative notes.</li>
+          <li>Generated digital payment receipt numbers and timestamp records.</li>
+        </ul>
+        <p>
+          <strong>Payment Security Note:</strong> The platform does not store, collect, or process raw credit/debit card numbers (PAN), CVVs, or card PINs. All payment entries in the platform are administrative ledger records entered manually by gym staff.
+        </p>
+      </section>
+
+      <!-- 4. WhatsApp Notifications & Integration Status -->
+      <section>
+        <h2>4. WhatsApp Notifications &amp; Integration Status</h2>
+        <p>
+          The platform integrates with the official <strong>Meta WhatsApp Cloud API (Graph API)</strong> for operational messaging:
+        </p>
+        <div class="info-box">
+          <p><strong>Operational Messaging Scope:</strong> WhatsApp template messaging is supported for controlled transactional testing and future operational communications.</p>
+          <p><strong>Automated Campaigns &amp; Broadcasts:</strong> Automated external reminders, background scheduled campaigns, and mass broadcast messages are not currently active.</p>
+          <p><strong>Delivery Logs:</strong> When a message is dispatched, Meta provides a unique message identifier. The platform receives delivery status updates via secure webhooks to log delivery timestamps and statuses.</p>
+          <p style="margin-bottom: 0;"><strong>Webhook Authentication:</strong> Incoming Meta webhooks are cryptographically authenticated using SHA-256 HMAC signatures against the application secret.</p>
+        </div>
+      </section>
+
+      <!-- 5. Service Providers & Data Sharing -->
+      <section>
+        <h2>5. Service Providers &amp; Data Sharing</h2>
+        <p>
+          We do <strong>not</strong> sell, rent, or lease gym data or member personal information to third parties, data aggregators, or advertising networks. Personal data is shared exclusively with essential infrastructure providers:
+        </p>
+        <ul>
+          <li><strong>Meta Platforms, Inc. (WhatsApp Cloud API):</strong> Used solely when a controlled message is triggered, transmitting recipient phone number and template parameters.</li>
+          <li><strong>Database &amp; Cloud Infrastructure:</strong> Secure, cloud-hosted PostgreSQL database (Neon) and cloud runtime infrastructure with encrypted storage.</li>
+          <li><strong>Legal &amp; Regulatory Authorities:</strong> Disclosed only where reasonably necessary to comply with applicable legal, accounting, fraud-prevention, security, or regulatory obligations.</li>
+        </ul>
+      </section>
+
+      <!-- 6. Data Security & Storage Architecture -->
+      <section>
+        <h2>6. Data Security &amp; Storage Architecture</h2>
+        <p>
+          We employ technical and organizational measures designed to protect information within the platform:
+        </p>
+        <ul>
+          <li><strong>Transport Layer Security:</strong> All web traffic and API calls are encrypted in transit over HTTPS (TLS encryption).</li>
+          <li><strong>Multi-Tenant Data Isolation:</strong> Member profiles, payment records, and communication logs are segregated by tenant facility account. Administrators can only view or query records belonging to their registered facility.</li>
+          <li><strong>Credential Hashing:</strong> Passwords undergo salted cryptographic hashing before database storage. Plaintext passwords are never stored.</li>
+          <li><strong>Session Security:</strong> Authentication is handled via secure HTTP cookies with HttpOnly, SameSite, and token expiration protections.</li>
+          <li><strong>Platform Hardening:</strong> Standard security headers and rate-limiting safeguards protect application endpoints.</li>
+        </ul>
+      </section>
+
+      <!-- 7. Contact Information -->
+      <section>
+        <h2>7. Contact Information</h2>
+        <p>
+          If you have questions regarding this Privacy Policy, personal data handling, or our privacy practices, please contact our administrative desk:
+        </p>
+        <div class="contact-box">
+          <p><strong>Gym Management SaaS Administrative Desk</strong></p>
+          <p>Verified Administrative Contact: <a href="mailto:tkdheer@gmail.com">tkdheer@gmail.com</a></p>
+        </div>
+      </section>
+    </div>
+
+    <footer>
+      <div>&copy; 2026 Gym Management SaaS. All rights reserved.</div>
+      <nav>
+        <a href="/privacy-policy.html">Privacy Policy</a>
+        <a href="/terms.html">Terms of Service</a>
+        <a href="/data-deletion.html">Data Deletion</a>
+        <a href="/login">Admin Login</a>
+      </nav>
+    </footer>
+  </div>
+</body>
+</html>

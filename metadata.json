@@ -1,0 +1,8 @@
+{
+  "name": "Iron Paradise Admin",
+  "description": "A single-admin dashboard for tracking gym members, subscriptions, payments, and automated WhatsApp/SMS reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /privacy-policy.html
+Allow: /terms.html
+Allow: /data-deletion.html
+Disallow: /api/

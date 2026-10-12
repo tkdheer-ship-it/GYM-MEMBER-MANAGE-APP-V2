@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Terms of Service — Gym Management SaaS</title>
+  <meta name="description" content="Terms of Service for Gym Management SaaS. Terms and conditions governing the gym management software, membership administration, and integrated communications.">
+  <style>
+    :root {
+      --bg: #f8faf9;
+      --card-bg: #ffffff;
+      --text: #192721;
+      --muted: #4e6157;
+      --border: #d7e0db;
+      --forest: #14452f;
+      --forest-light: #eaf1ed;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      padding: 2rem 1rem;
+    }
+
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 4px 12px rgba(20, 69, 47, 0.04);
+      overflow: hidden;
+    }
+
+    header {
+      padding: 2rem;
+      border-bottom: 1px solid var(--border);
+      background: #fafcfb;
+    }
+
+    .top-nav {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .brand-badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--forest);
+      background: var(--forest-light);
+      padding: 0.25rem 0.6rem;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+    }
+
+    .header-nav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem;
+      font-size: 0.85rem;
+    }
+
+    .header-nav a {
+      color: var(--forest);
+      text-decoration: none;
+      padding: 0.3rem 0.65rem;
+      border-radius: 4px;
+      font-weight: 500;
+      transition: background 0.15s ease;
+    }
+
+    .header-nav a:hover {
+      background: var(--forest-light);
+      text-decoration: none;
+    }
+
+    .header-nav a.active {
+      background: var(--forest);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .header-nav a.nav-btn {
+      border: 1px solid var(--forest);
+    }
+
+    h1 {
+      font-size: 2rem;
+      font-weight: 800;
+      color: var(--forest);
+      letter-spacing: -0.02em;
+      margin-bottom: 0.5rem;
+    }
+
+    .subtitle {
+      font-size: 1rem;
+      color: var(--muted);
+      margin-bottom: 0.75rem;
+    }
+
+    .meta-bar {
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+
+    .content {
+      padding: 2rem;
+    }
+
+    section {
+      margin-bottom: 2.25rem;
+    }
+
+    h2 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      color: var(--forest);
+      margin-bottom: 0.75rem;
+      border-bottom: 1px solid var(--forest-light);
+      padding-bottom: 0.4rem;
+    }
+
+    h3 {
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: var(--forest);
+      margin-bottom: 0.5rem;
+    }
+
+    p {
+      margin-bottom: 0.85rem;
+      color: var(--text);
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      background: #fafcfb;
+      padding: 1.25rem;
+      border-radius: 6px;
+      margin-top: 0.85rem;
+    }
+
+    ol, ul {
+      margin-left: 1.25rem;
+      margin-bottom: 0.85rem;
+      font-size: 0.9rem;
+    }
+
+    li {
+      margin-bottom: 0.4rem;
+    }
+
+    .disclaimer-box {
+      border: 1px solid var(--border);
+      background: #fafcfb;
+      padding: 1.25rem;
+      border-radius: 6px;
+      margin-top: 0.85rem;
+      font-size: 0.9rem;
+    }
+
+    .contact-box {
+      border: 1px solid var(--border);
+      background: #fafcfb;
+      padding: 1.25rem;
+      border-radius: 6px;
+      font-size: 0.9rem;
+    }
+
+    .contact-box a {
+      color: var(--forest);
+      font-weight: 700;
+      text-decoration: underline;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 1.25rem 2rem;
+      background: #fafcfb;
+      font-size: 0.8rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    footer nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+
+    footer nav a {
+      color: var(--forest);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    footer nav a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="top-nav">
+        <div class="brand-badge">Gym Management SaaS</div>
+        <nav class="header-nav">
+          <a href="/privacy-policy.html">Privacy Policy</a>
+          <a href="/terms.html" class="active">Terms of Service</a>
+          <a href="/data-deletion.html">Data Deletion</a>
+          <a href="/login" class="nav-btn">Admin Login</a>
+        </nav>
+      </div>
+      <h1>Terms of Service</h1>
+      <p class="subtitle">Standard terms and conditions governing the use of the Gym Management SaaS platform and its integrated communications.</p>
+      <div class="meta-bar">Last Updated: September 2026 &bull; Format: Static HTML (No JavaScript Required)</div>
+    </header>
+
+    <div class="content">
+      <!-- 1. Acceptance of Terms & Service Scope -->
+      <section>
+        <h2>1. Acceptance of Terms &amp; Service Scope</h2>
+        <p>
+          By creating an account, accessing, or using the <strong>Gym Management SaaS</strong> application ("Service"), you ("Gym Administrator", "Gym Owner", or "User") agree to be bound by these Terms of Service ("Terms"). If you do not agree to these Terms, you must not access or use the Service.
+        </p>
+        <p>
+          Gym Management SaaS provides administrative cloud software for gym facilities (including Iron Paradise and other tenant operations) to maintain member directories, log subscription payments (supporting Cash, UPI, and Card entries), track payment statuses and pending dues, generate digital receipts, and trigger controlled transactional notifications via integrated messaging channels.
+        </p>
+      </section>
+
+      <!-- 2. Gym Administrator Responsibilities -->
+      <section>
+        <h2>2. Gym Administrator Responsibilities</h2>
+        <p>As a Gym Administrator operating an account on Gym Management SaaS, you agree and warrant that:</p>
+        <ul>
+          <li>
+            <strong>Member Consent &amp; Opt-In:</strong> Prior to entering any Member's name and telephone number into the Service, you have obtained express prior consent from the Member to store their records and to receive transactional operational communications and receipts at that number.
+          </li>
+          <li>
+            <strong>Account Confidentiality:</strong> You are responsible for safeguarding your administrative login credentials (email and password) and for all activities that take place under your administrative account.
+          </li>
+          <li>
+            <strong>Accuracy of Records:</strong> You are solely responsible for ensuring that all member subscription dates, payment amounts, and recipient contact information entered into the platform are accurate, lawful, and up to date.
+          </li>
+          <li>
+            <strong>Compliance with Applicable Regulations:</strong> You will comply with all applicable local telecommunications, data protection, and consumer regulations, including any rules governing commercial and operational communications.
+          </li>
+        </ul>
+      </section>
+
+      <!-- 3. Acceptable Use Policy & Messaging Guidelines -->
+      <section>
+        <h2>3. Acceptable Use Policy &amp; Messaging Guidelines</h2>
+        <p>You agree not to misuse the Service or assist any other party in doing so. You expressly agree that you will NOT:</p>
+        <ul>
+          <li>Send unsolicited marketing, spam, or promotional campaigns to phone numbers without documented opt-in consent.</li>
+          <li>Violate or encourage violations of the <strong>Meta WhatsApp Business Terms of Service</strong> or Meta Messaging Policies.</li>
+          <li>Transmit any content that is abusive, defamatory, harassing, deceptive, fraudulent, or unlawful.</li>
+          <li>Attempt to reverse-engineer, decompile, crawl, or tamper with the platform's API endpoints or security mechanisms.</li>
+          <li>Attempt to access data belonging to other tenant gym accounts, manipulate multi-tenant boundaries, or forge authentication tokens.</li>
+        </ul>
+      </section>
+
+      <!-- 4. WhatsApp Messaging & Third-Party Dependencies -->
+      <section>
+        <h2>4. WhatsApp Messaging &amp; Third-Party Dependencies</h2>
+        <p>
+          Gym Management SaaS incorporates the official <strong>Meta WhatsApp Cloud API</strong> for operational messaging. You acknowledge and agree that:
+        </p>
+        <div class="card">
+          <ul>
+            <li>
+              <strong>Operational Scope:</strong> WhatsApp template messaging is supported for controlled transactional testing and future operational communications. Automated external reminders, background scheduled campaigns, and mass broadcast messages are not currently active.
+            </li>
+            <li>
+              <strong>Delivery &amp; Uptime Disclaimer:</strong> Message delivery is dependent upon external telecommunication networks, Meta Graph API uptime, recipient carrier coverage, and the active connection state of the recipient's device. Gym Management SaaS does not guarantee instantaneous delivery or 100% deliverability for any third-party message.
+            </li>
+            <li>
+              <strong>Template Compliance:</strong> Meta strictly enforces pre-approved message templates for business-initiated conversations. You agree not to attempt to alter or bypass template guidelines.
+            </li>
+            <li>
+              <strong>Delivery Logs:</strong> The system records message transmission acceptance and updates status upon receipt of Meta webhooks. Failure to receive a delivery confirmation from Meta does not constitute a platform breach by Gym Management SaaS.
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- 5. Warranty Disclaimer & Limitation of Liability -->
+      <section>
+        <h2>5. Warranty Disclaimer &amp; Limitation of Liability</h2>
+        <div class="disclaimer-box">
+          <p style="font-family: var(--font-mono); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--forest); font-weight: 700;">
+            The Service is provided on an "AS IS" and "AS AVAILABLE" basis without warranties of any kind, whether express, implied, statutory, or otherwise.
+          </p>
+          <p style="margin-bottom: 0;">
+            To the maximum extent permitted by applicable law, Gym Management SaaS and its operators shall not be liable for any indirect, incidental, consequential, special, or punitive damages, including loss of profits, loss of gym revenue, loss of business reputation, or loss of member records, arising from or related to the use of or inability to use the Service or delayed message dispatches.
+          </p>
+        </div>
+      </section>
+
+      <!-- 6. Account Suspension & Termination -->
+      <section>
+        <h2>6. Account Suspension &amp; Termination</h2>
+        <p>
+          Gym Administrators may request termination of their account by contacting administrative support. We reserve the right to suspend or terminate accounts if an account violates our Acceptable Use Policy, engages in unauthorized messaging, or poses a security risk to the platform.
+        </p>
+      </section>
+
+      <!-- 7. Contact Information -->
+      <section>
+        <h2>7. Contact Information</h2>
+        <p>
+          For questions or notices regarding these Terms, please contact:
+        </p>
+        <div class="contact-box">
+          <p><strong>Gym Management SaaS Administrative Desk</strong></p>
+          <p>Verified Administrative Contact: <a href="mailto:tkdheer@gmail.com">tkdheer@gmail.com</a></p>
+        </div>
+      </section>
+    </div>
+
+    <footer>
+      <div>&copy; 2026 Gym Management SaaS. All rights reserved.</div>
+      <nav>
+        <a href="/privacy-policy.html">Privacy Policy</a>
+        <a href="/terms.html">Terms of Service</a>
+        <a href="/data-deletion.html">Data Deletion</a>
+        <a href="/login">Admin Login</a>
+      </nav>
+    </footer>
+  </div>
+</body>
+</html>
