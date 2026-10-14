@@ -26,6 +26,12 @@ import { v2 as cloudinary } from 'cloudinary';
 
 import { validateDatabaseEnvironment } from './server/utils/dbSafetyGuard';
 import { dispatchPaymentReceipt } from './server/services/messaging/paymentReceiptService';
+import {
+  evaluateReactivationRemindersForGym,
+  evaluateReactivationForAllEnabledGyms,
+  validateInternalCronAuth,
+  processReactivationForCycle
+} from './server/services/messaging/reactivationService';
 
 dotenv.config({ override: true });
 
@@ -4551,6 +4557,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         { type: 'expired', is_active: false, template_text: 'Hi {{name}}, your gym membership expired on {{date}}. Please renew to continue.' },
         { type: 'pending-dues', is_active: false, template_text: 'Hi {{name}}, you have pending dues of {{amount}}. Please pay to continue access.' },
         { type: 'payment-receipt', is_active: false, template_text: 'Hi {{name}}, payment of {{amount}} received for {{gym}}.' },
+        { type: 'reactivation', is_active: false, template_text: 'gym_member_reactivation' },
       ];
 
       for (const def of defaultConfigs) {
@@ -4588,8 +4595,8 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       }
 
       const type = req.params.type;
-      // 4 required types + legacy overdue + payment-receipt
-      const allowedTypes = ['7-day', '3-day', 'expired', 'pending-dues', 'overdue', 'payment-receipt'];
+      // 4 required types + legacy overdue + payment-receipt + reactivation
+      const allowedTypes = ['7-day', '3-day', 'expired', 'pending-dues', 'overdue', 'payment-receipt', 'reactivation'];
       
       if (!allowedTypes.includes(type)) {
         return res.status(400).json({ error: 'Invalid config type' });
@@ -4612,7 +4619,8 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         'expired': 'Hi {{name}}, your gym membership expired on {{date}}. Please renew to continue.',
         'pending-dues': 'Hi {{name}}, you have pending dues of {{amount}}. Please pay to continue access.',
         'overdue': 'Hi {{name}}, your payment of {{amount}} is overdue. Please pay to continue access.',
-        'payment-receipt': 'Hi {{name}}, payment of {{amount}} received for {{gym}}.'
+        'payment-receipt': 'Hi {{name}}, payment of {{amount}} received for {{gym}}.',
+        'reactivation': 'gym_member_reactivation'
       };
 
       // Upsert using composite unique key to guarantee tenant isolation
@@ -5386,6 +5394,46 @@ Thank you for your cooperation!`;
       console.error('Error calculating reminder preview:', error);
       res.status(500).json({ error: 'Failed to generate reminder preview' });
     }
+  });
+
+  // Phase A5.28C: Authoritative Expired Member Follow-Up Check Action
+  app.post('/api/reminders/reactivation/check', authenticateToken, async (req, res) => {
+    try {
+      const allowedRoles = ['admin', 'owner', 'super_admin'];
+      if (!req.user || !allowedRoles.includes(req.user.role)) {
+        return res.status(403).json({ error: 'Access denied. Gym administration role required.' });
+      }
+      if (!req.user.gymId) {
+        return res.status(403).json({ error: 'Access denied. Gym account required.' });
+      }
+      const result = await evaluateReactivationRemindersForGym(req.user.gymId, { prisma });
+      res.json(result);
+    } catch (error: any) {
+      console.error('Error evaluating reactivation reminders:', error);
+      res.status(500).json({ error: 'Failed to evaluate reactivation reminders' });
+    }
+  });
+
+  // Phase A5.28C4: Secure Scheduled All-Gym Reactivation Job
+  app.post('/api/internal/jobs/reactivation', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const authResult = validateInternalCronAuth(authHeader);
+    if (!authResult.authorized) {
+      return res.status(authResult.status).json({ error: authResult.error });
+    }
+
+    try {
+      const summary = await evaluateReactivationForAllEnabledGyms({ prisma });
+      return res.status(200).json(summary);
+    } catch (error: any) {
+      console.error('[Internal Reactivation Job Error]:', error);
+      return res.status(500).json({ error: 'Internal automation job failed' });
+    }
+  });
+
+  // Phase A5.28C4: Explicit GET rejection (Must NOT execute job)
+  app.get('/api/internal/jobs/reactivation', (_req, res) => {
+    return res.status(405).json({ error: 'Method Not Allowed. Use POST with Bearer token.' });
   });
 
   // Helper: Mask phone numbers for dry-run evaluation outputs

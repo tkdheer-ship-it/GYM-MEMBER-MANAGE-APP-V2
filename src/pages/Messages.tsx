@@ -211,12 +211,22 @@ export const Messages: React.FC = () => {
       label: 'Pending Dues Reminder',
       template: 'gym_pending_dues_reminder',
       shortSched: 'For active dues members'
+    },
+    {
+      type: 'payment-receipt',
+      label: 'Payment Received Receipt',
+      template: 'gym_payment_received_receipt',
+      shortSched: 'After completed member payment'
+    },
+    {
+      type: 'reactivation',
+      label: 'Expired Member Follow-Up',
+      template: 'gym_member_reactivation',
+      shortSched: 'Automated expired member follow-up'
     }
   ];
 
   const legacyOverdue = configs.find(c => c.type === 'overdue');
-  const paymentReceiptCfg = configs.find(c => c.type === 'payment-receipt');
-  const isPaymentReceiptActive = paymentReceiptCfg ? paymentReceiptCfg.is_active : false;
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 sm:space-y-8 animate-in fade-in duration-300">
@@ -431,63 +441,6 @@ export const Messages: React.FC = () => {
         </div>
       </div>
 
-      {/* PAYMENT AUTOMATIONS */}
-      <div className="border border-hairline p-4 sm:p-5 bg-paper">
-        <div className="flex items-center justify-between gap-3 mb-3 pb-3 border-b border-hairline">
-          <div className="flex items-center gap-2">
-            <h3 className="font-display text-base sm:text-lg uppercase text-forest tracking-tight">
-              PAYMENT AUTOMATIONS
-            </h3>
-            <span className="font-mono text-[9px] uppercase px-1.5 py-0.5 border border-forest/30 bg-forest/5 text-forest font-semibold">
-              Transactional
-            </span>
-          </div>
-        </div>
-
-        <div className="p-3 sm:p-4 border border-hairline bg-paper/60 hover:border-forest/30 transition-colors flex items-center justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold text-forest text-xs sm:text-sm">
-                Payment Received Receipt
-              </span>
-              <span className={`font-mono text-[9px] uppercase px-1.5 py-0.2 border shrink-0 ${
-                isPaymentReceiptActive
-                  ? 'border-forest/40 bg-forest/10 text-forest font-bold'
-                  : 'border-hairline bg-paper text-grid'
-              }`}>
-                {isPaymentReceiptActive ? 'Enabled' : 'Disabled'}
-              </span>
-            </div>
-            <p className="font-mono text-[10px] sm:text-xs text-grid mt-1">
-              Automatically send WhatsApp receipt after any completed member payment.
-            </p>
-            <div className="font-mono text-[10px] text-forest/70 mt-1 flex items-center gap-2">
-              <span>Template: gym_payment_received_receipt</span>
-            </div>
-          </div>
-
-          <button 
-            type="button"
-            onClick={() => handleToggleConfig('payment-receipt', isPaymentReceiptActive)}
-            title={`Click to ${isPaymentReceiptActive ? 'disable' : 'enable'} Payment Received Receipt`}
-            className={`relative inline-flex h-5 w-10 items-center border transition-colors cursor-pointer px-0.5 shrink-0 ${
-              isPaymentReceiptActive 
-                ? 'bg-forest border-forest' 
-                : 'bg-paper border-hairline'
-            }`}
-            role="switch"
-            aria-checked={isPaymentReceiptActive}
-          >
-            <span 
-              className={`inline-block h-3.5 w-3.5 transform transition-transform ${
-                isPaymentReceiptActive 
-                  ? 'translate-x-5 bg-paper' 
-                  : 'translate-x-0.5 bg-grid'
-              }`} 
-            />
-          </button>
-        </div>
-      </div>
 
       {/* 3. Message Log Table */}
       <div className="space-y-3">
