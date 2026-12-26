@@ -20,6 +20,7 @@ import {
   verifyMetaWebhookSignature,
   parseMetaWhatsAppStatusWebhook,
 } from './server/services/messaging/metaWebhook';
+import { processMetaWhatsAppStatusEvents } from './server/services/messaging/metaWebhookProcessor';
 import { createMessagingService } from './server/services/messaging/messagingService';
 import { normalizeIndianContactPhone, normalizeIndianMobile } from './server/utils/phone';
 import { v2 as cloudinary } from 'cloudinary';
@@ -395,91 +396,10 @@ async function startServer() {
           return res.status(200).json({ ok: true });
         }
 
-        let matchingRecordsCount = 0;
-        let successfulUpdatesCount = 0;
-
-        for (const event of events) {
-          if (!event.providerMessageId) continue;
-
-          try {
-            const matchingMessages = await prisma.message.findMany({
-              where: { providerMessageId: event.providerMessageId },
-              take: 2,
-            });
-
-            // Ambiguous provider ID safety: if 0 or >1, skip safely
-            if (matchingMessages.length !== 1) {
-              continue;
-            }
-
-            matchingRecordsCount++;
-            const existing = matchingMessages[0];
-
-            if (event.messageStatus === 'SENT') {
-              const updateData: { providerStatus: string; status?: string } = {
-                providerStatus: event.providerStatus,
-              };
-              if (
-                existing.status !== 'DELIVERED' &&
-                existing.status !== 'FAILED'
-              ) {
-                updateData.status = 'SENT';
-              }
-              await prisma.message.update({
-                where: { id: existing.id },
-                data: updateData,
-              });
-              successfulUpdatesCount++;
-            } else if (event.messageStatus === 'DELIVERED') {
-              const updateData: {
-                status: string;
-                providerStatus: string;
-                failureReason: null;
-                deliveredAt?: Date;
-              } = {
-                status: 'DELIVERED',
-                providerStatus: event.providerStatus,
-                failureReason: null,
-              };
-              if (event.timestamp) {
-                updateData.deliveredAt = event.timestamp;
-              }
-              await prisma.message.update({
-                where: { id: existing.id },
-                data: updateData,
-              });
-              successfulUpdatesCount++;
-            } else if (event.messageStatus === 'FAILED') {
-              if (existing.status !== 'DELIVERED') {
-                await prisma.message.update({
-                  where: { id: existing.id },
-                  data: {
-                    status: 'FAILED',
-                    providerStatus: event.providerStatus,
-                    failureReason:
-                      event.failureReason || 'WhatsApp delivery failed',
-                  },
-                });
-                successfulUpdatesCount++;
-              }
-            } else if (event.messageStatus === null) {
-              await prisma.message.update({
-                where: { id: existing.id },
-                data: {
-                  providerStatus: event.providerStatus,
-                },
-              });
-              successfulUpdatesCount++;
-            }
-          } catch {
-            // Skip and continue with next event safely without throwing
-          }
-        }
-
+        await processMetaWhatsAppStatusEvents(prisma, events);
         console.log(
-          `[Meta Webhook] Matching Message records: ${matchingRecordsCount}, successful database updates: ${successfulUpdatesCount}`
+          `[Meta Webhook] Successfully processed ${events.length} delivery-status events`
         );
-
         return res.status(200).json({ ok: true });
       } catch {
         return res.status(500).json({ error: 'Webhook processing error' });
@@ -2727,7 +2647,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
 
       let reason: string | null = null;
       if (requiresManualReview) {
-        reason = `Manual review required: Member has pre-existing unverified outstanding dues of ₹${pendingDues.toLocaleString('en-IN')} from before the MembershipCycle system. Outstanding dues must be reconciled and cleared prior to initiating forward-only cycle renewals.`;
+        reason = `Manual review required: Member has pre-existing unverified outstanding dues of â‚¹${pendingDues.toLocaleString('en-IN')} from before the MembershipCycle system. Outstanding dues must be reconciled and cleared prior to initiating forward-only cycle renewals.`;
       }
 
       return res.json({
@@ -2942,7 +2862,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         // Legacy member with old dues must be quarantined for manual review
         if (existingCycles.length === 0 && existingPendingDues > 0) {
           const legacyDuesError: any = new Error(
-            `Manual review required: Member has pre-existing unverified outstanding dues of ₹${existingPendingDues} from before the MembershipCycle system. Outstanding dues must be reconciled and cleared prior to initiating forward-only cycle renewals.`
+            `Manual review required: Member has pre-existing unverified outstanding dues of â‚¹${existingPendingDues} from before the MembershipCycle system. Outstanding dues must be reconciled and cleared prior to initiating forward-only cycle renewals.`
           );
           legacyDuesError.statusCode = 400;
           throw legacyDuesError;
@@ -2974,12 +2894,12 @@ app.get('/api/members', authenticateToken, async (req, res) => {
           if (amount_paid > membership_fee) {
             if (existingPendingDues > 0) {
               const mixedPaymentError: any = new Error(
-                `Mixed-cycle payment rejected: A single payment of ₹${amount_paid} cannot be split between previous cycle dues (₹${existingPendingDues}) and new cycle fees (₹${membership_fee}). Please collect outstanding dues separately prior to renewing, or renew with dues deferred.`
+                `Mixed-cycle payment rejected: A single payment of â‚¹${amount_paid} cannot be split between previous cycle dues (â‚¹${existingPendingDues}) and new cycle fees (â‚¹${membership_fee}). Please collect outstanding dues separately prior to renewing, or renew with dues deferred.`
               );
               mixedPaymentError.statusCode = 400;
               throw mixedPaymentError;
             }
-            const err: any = new Error(`amount_paid cannot exceed the renewal fee (₹${membership_fee})`);
+            const err: any = new Error(`amount_paid cannot exceed the renewal fee (â‚¹${membership_fee})`);
             err.statusCode = 400;
             throw err;
           }
@@ -3390,7 +3310,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         }
 
         if (parsedAmount > member.pending_dues && status === 'Completed') {
-          const excessiveError: any = new Error(`Payment amount (₹${parsedAmount}) exceeds member outstanding dues (₹${member.pending_dues}).`);
+          const excessiveError: any = new Error(`Payment amount (â‚¹${parsedAmount}) exceeds member outstanding dues (â‚¹${member.pending_dues}).`);
           excessiveError.statusCode = 400;
           throw excessiveError;
         }
@@ -3443,7 +3363,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
 
           if (parsedAmount > targetCycle.balanceDue) {
             const err: any = new Error(
-              `Payment amount (₹${parsedAmount}) exceeds cycle balance due (₹${targetCycle.balanceDue}).`
+              `Payment amount (â‚¹${parsedAmount}) exceeds cycle balance due (â‚¹${targetCycle.balanceDue}).`
             );
             err.statusCode = 400;
             throw err;
@@ -3595,7 +3515,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
 
   // ==========================================
   // PHASE A5.26B: ANALYTICS V1 BACKEND API
-  // Fully locked data contract from A5.26A–A5.26B2
+  // Fully locked data contract from A5.26Aâ€“A5.26B2
   // Read-only, gym-scoped, deterministic metrics
   // ==========================================
   app.get('/api/analytics', authenticateToken, async (req: any, res: any) => {
@@ -4172,7 +4092,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       const overdueMembers = members.filter((m) => (m.pending_dues || 0) > 0 && m.due_date && toISODate(m.due_date) < todayISO);
       if (overduePendingDues > 0 && overdueMembers.length > 0) {
         recommendedActions.push(
-          `Collect ₹${overduePendingDues.toLocaleString('en-IN')} overdue from ${overdueMembers.length} ${overdueMembers.length === 1 ? 'member' : 'members'}`
+          `Collect â‚¹${overduePendingDues.toLocaleString('en-IN')} overdue from ${overdueMembers.length} ${overdueMembers.length === 1 ? 'member' : 'members'}`
         );
       }
 
@@ -4200,18 +4120,18 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       // 4. Period comparison alerts
       if (revenueChange.direction === 'down') {
         recommendedActions.push(
-          `Revenue is down ${Math.abs(revenueChange.percentage)}% (₹${Math.abs(revenueChange.diff).toLocaleString('en-IN')}) compared to previous period`
+          `Revenue is down ${Math.abs(revenueChange.percentage)}% (â‚¹${Math.abs(revenueChange.diff).toLocaleString('en-IN')}) compared to previous period`
         );
       } else if (revenueChange.direction === 'up' && revenueChange.percentage > 0) {
         recommendedActions.push(
-          `Revenue grew by ${revenueChange.percentage}% (+₹${revenueChange.diff.toLocaleString('en-IN')}) vs previous period`
+          `Revenue grew by ${revenueChange.percentage}% (+â‚¹${revenueChange.diff.toLocaleString('en-IN')}) vs previous period`
         );
       }
 
       // 5. Renewal rate alert
       if (renewalRate < 60 && currentExpired > 0) {
         recommendedActions.push(
-          `Renewal rate is ${renewalRate}% — follow up with recently expired members`
+          `Renewal rate is ${renewalRate}% â€” follow up with recently expired members`
         );
       }
 
@@ -6211,7 +6131,7 @@ Thank you for your cooperation!`;
               is_active: isPendingDuesActive,
               label: isPendingDuesActive ? 'Saved: Enabled' : 'Preference Disabled'
             },
-            targetCondition: 'Eligible members with verified outstanding balance > ₹0',
+            targetCondition: 'Eligible members with verified outstanding balance > â‚¹0',
             qualifyingCount: countDuesQualifying,
             eligibleCount: countDuesEligible,
             blockedCount: countDuesBlocked,

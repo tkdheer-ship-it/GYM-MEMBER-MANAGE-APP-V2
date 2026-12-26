@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { sendWhatsAppTemplate } from './metaWhatsAppProvider';
 import { WhatsAppTemplateSendInput, MetaProviderResult } from './types';
+import { normalizeIndianMobile } from '../../utils/phone';
 
 export interface SendMemberWhatsAppTemplateInput {
   gymId: string;
@@ -75,6 +76,9 @@ export function createMessagingService(
           id: true,
           phone: true,
           gymId: true,
+          whatsappConsentStatus: true,
+          whatsappConsentPhone: true,
+          whatsappConsentWithdrawnAt: true,
         },
       });
 
@@ -91,6 +95,31 @@ export function createMessagingService(
           ok: false,
           status: 'FAILED',
           failureReason: 'Member has no phone number on record',
+        };
+      }
+
+      // Enforce explicit WhatsApp consent for the current phone number.
+      if (member.whatsappConsentStatus !== 'CONSENTED') {
+        return {
+          ok: false,
+          status: 'FAILED',
+          failureReason: 'WhatsApp consent is not active',
+        };
+      }
+      if (member.whatsappConsentWithdrawnAt) {
+        return {
+          ok: false,
+          status: 'FAILED',
+          failureReason: 'WhatsApp consent has been withdrawn',
+        };
+      }
+      const currentPhone = normalizeIndianMobile(member.phone);
+      const consentPhone = normalizeIndianMobile(member.whatsappConsentPhone);
+      if (!currentPhone || !consentPhone || currentPhone !== consentPhone) {
+        return {
+          ok: false,
+          status: 'FAILED',
+          failureReason: 'WhatsApp consent does not match the current phone number',
         };
       }
 
@@ -146,7 +175,7 @@ export function createMessagingService(
       }
 
       // 4. Update the SAME Message row based on provider response
-      if (providerResult.ok) {
+      if (providerResult.ok && providerResult.providerMessageId && providerResult.providerMessageId.trim()) {
         try {
           await prisma.message.update({
             where: { id: messageId },

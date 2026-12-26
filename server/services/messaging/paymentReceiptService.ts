@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import { toProviderPhoneDigits } from '../../utils/phone';
+import { toProviderPhoneDigits, normalizeIndianMobile } from '../../utils/phone';
 import {
   WhatsAppTemplateSendInput,
   MetaProviderResult,
@@ -159,62 +159,78 @@ export async function dispatchPaymentReceipt(
       };
     }
 
-    // 7. Idempotency Check using deterministic Message.id
-    const messageId = `PAYMENT_RECEIPT_${payment.id}`;
-
-    const existingMessage = await prismaInstance.message.findUnique({
-      where: { id: messageId }
-    });
-
-    if (existingMessage) {
-      if (
-        existingMessage.status === 'SENT' ||
-        existingMessage.status === 'DELIVERED' ||
-        existingMessage.status === 'QUEUED'
-      ) {
-        return {
-          ok: true,
-          skipped: true,
-          reason: 'Receipt already dispatched or in-flight for this payment',
-          messageId
-        };
-      }
-
-      if (existingMessage.status === 'FAILED') {
-        return {
-          ok: false,
-          skipped: true,
-          reason: 'Prior dispatch failed; automatic re-dispatch blocked',
-          messageId
-        };
-      }
+    // Verify consent is active and belongs to the current phone.
+    if (payment.member.whatsappConsentWithdrawnAt) {
+      return {
+        ok: false,
+        skipped: true,
+        reason: 'WhatsApp consent has been withdrawn'
+      };
+    }
+    const currentConsentPhone = normalizeIndianMobile(payment.member.phone);
+    const recordedConsentPhone = normalizeIndianMobile(
+      payment.member.whatsappConsentPhone
+    );
+    if (
+      !currentConsentPhone ||
+      !recordedConsentPhone ||
+      currentConsentPhone !== recordedConsentPhone
+    ) {
+      return {
+        ok: false,
+        skipped: true,
+        reason: 'WhatsApp consent does not match the current phone number'
+      };
     }
 
-    // 8. Deterministic Message row reservation (Catches concurrent P2002 duplicate key)
-    try {
-      await prismaInstance.message.create({
-        data: {
-          id: messageId,
-          gymId: cleanGymId,
-          memberId: payment.memberId,
-          type: 'Payment Receipt',
-          status: 'QUEUED',
-          channel: 'WHATSAPP',
-          provider: 'meta',
-          templateName: 'gym_payment_received_receipt',
-          sent_at: new Date().toISOString()
-        }
-      });
-    } catch (createErr: any) {
-      if (createErr?.code === 'P2002') {
-        return {
-          ok: true,
-          skipped: true,
-          reason: 'Concurrent receipt dispatch prevented by database unique constraint',
-          messageId
-        };
+    // Disabled sends must leave no reservation behind. An injected provider is
+    // intended for isolated tests and is never selected by the production path.
+    if (!customProvider && process.env.ENABLE_WHATSAPP_TEST_SEND !== 'true') {
+      return { ok: false, skipped: true, reason: 'WhatsApp sending is disabled' };
+    }
+
+    const messageId = `PAYMENT_RECEIPT_${payment.id}`;
+    const existingMessage = await prismaInstance.message.findUnique({ where: { id: messageId } });
+
+    if (existingMessage) {
+      // Only reclaim known simulated sends or explicitly retryable rejections.
+      // An interrupted QUEUED attempt may have reached the provider.
+      const reclaimable = !existingMessage.providerMessageId && (
+        existingMessage.providerStatus === 'test_mode' ||
+        (existingMessage.status === 'FAILED' && existingMessage.providerStatus === 'retryable_failure')
+      );
+      if (!reclaimable) {
+        return { ok: false, skipped: true, reason: 'Receipt already dispatched or requires reconciliation', messageId };
       }
-      throw createErr;
+      const claimed = await prismaInstance.message.updateMany({
+        where: {
+          id: messageId,
+          status: existingMessage.status,
+          providerStatus: existingMessage.providerStatus,
+          providerMessageId: null,
+          updatedAt: existingMessage.updatedAt
+        },
+        data: { status: 'QUEUED', providerStatus: 'pending', failureReason: null, retryCount: { increment: 1 } }
+      });
+      if (claimed.count !== 1) {
+        return { ok: false, skipped: true, reason: 'Receipt already claimed', messageId };
+      }
+    } else {
+      try {
+        await prismaInstance.message.create({
+          data: {
+            id: messageId, gymId: cleanGymId, memberId: payment.memberId,
+            type: 'Payment Receipt', status: 'QUEUED', channel: 'WHATSAPP',
+            provider: 'meta', templateName: 'gym_payment_received_receipt',
+            sent_at: new Date().toISOString()
+          }
+        });
+      } catch (createErr: any) {
+        if (createErr?.code === 'P2002') {
+          return { ok: false, skipped: true, reason: 'Concurrent receipt dispatch prevented', messageId };
+        }
+        throw createErr;
+      }
     }
 
     // 9. Derive cycle-aware payment classification & Meta template parameters
@@ -240,33 +256,12 @@ export async function dispatchPaymentReceipt(
       ]
     };
 
-    // 10. Provider dispatch with ENABLE_WHATSAPP_TEST_SEND safeguard
-    const isTestSendDisabled = process.env.ENABLE_WHATSAPP_TEST_SEND !== 'true';
-    let providerResult: MetaProviderResult;
-
-    if (customProvider) {
-      providerResult = await customProvider(templateInput);
-    } else if (isTestSendDisabled) {
-      // Safe development environment: pipeline verified without external network call
-      providerResult = {
-        ok: true,
-        provider: 'meta',
-        providerMessageId: '',
-        providerStatus: 'test_mode'
-      };
-    } else {
-      providerResult = await sendWhatsAppTemplate(templateInput);
-    }
+    const providerResult = await (customProvider || sendWhatsAppTemplate)(templateInput);
 
     // 11. Update deterministic Message row
-    if (providerResult.ok) {
-      const finalProviderMessageId = isTestSendDisabled && !customProvider
-        ? null
-        : (providerResult.providerMessageId || null);
-
-      const finalProviderStatus = isTestSendDisabled && !customProvider
-        ? 'test_mode'
-        : (providerResult.providerStatus || 'accepted');
+    if (providerResult.ok && providerResult.providerMessageId?.trim()) {
+      const finalProviderMessageId = providerResult.providerMessageId;
+      const finalProviderStatus = providerResult.providerStatus || 'accepted';
 
       await prismaInstance.message.update({
         where: { id: messageId },
@@ -293,7 +288,7 @@ export async function dispatchPaymentReceipt(
         where: { id: messageId },
         data: {
           status: 'FAILED',
-          providerStatus: 'failed',
+          providerStatus: 'retryable' in providerResult && providerResult.retryable ? 'retryable_failure' : 'failed',
           failureReason: failureReason.slice(0, 255)
         }
       });
