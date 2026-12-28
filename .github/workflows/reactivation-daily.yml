@@ -1,4 +1,4 @@
-name: Daily Expired Member Follow-Up
+﻿name: Daily Expired Member Follow-Up
 
 on:
   schedule:
@@ -22,7 +22,7 @@ jobs:
           echo "Dispatching daily expired member follow-up job to Render V2..."
 
           RESPONSE=$(curl --request POST \
-            --url "https://gym-member-manage-app-v2.onrender.com/api/internal/jobs/reactivation" \
+            --url "https://gym3.in/api/internal/jobs/reactivation" \
             --header "Authorization: Bearer $INTERNAL_CRON_SECRET" \
             --header "Content-Type: application/json" \
             --fail \
@@ -32,3 +32,4 @@ jobs:
           echo "Reactivation job executed successfully."
           echo "Execution Summary:"
           echo "$RESPONSE"
+
