@@ -1,0 +1,54 @@
+name: Daily Expiry and Pending Dues Notifications
+
+on:
+  # 08:15 Asia/Kolkata. This endpoint evaluates expiry and pending-dues work.
+  schedule:
+    - cron: '45 2 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  run-member-notifications:
+    name: Execute Expiry and Pending Dues Job
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: gym-member-notifications-job
+      cancel-in-progress: false
+    steps:
+      - name: Trigger Member Notification Endpoint
+        env:
+          INTERNAL_CRON_SECRET: ${{ secrets.INTERNAL_CRON_SECRET }}
+          BACKEND_BASE_URL: ${{ vars.BACKEND_BASE_URL }}
+        run: |
+          if [ -z "$INTERNAL_CRON_SECRET" ]; then
+            echo "::error::INTERNAL_CRON_SECRET is not configured in repository secrets."
+            exit 1
+          fi
+          if [ -z "$BACKEND_BASE_URL" ]; then
+            echo "::error::BACKEND_BASE_URL is not configured in repository variables."
+            exit 1
+          fi
+          node -e 'const u = new URL(process.env.BACKEND_BASE_URL); if (u.protocol !== "https:" || u.pathname !== "/" || u.search || u.hash || u.username || u.password) process.exit(1)' || {
+            echo "::error::BACKEND_BASE_URL must be an HTTPS origin without a path or credentials."
+            exit 1
+          }
+
+          set +e
+          RESPONSE=$(curl --request POST \
+            --url "${BACKEND_BASE_URL%/}/api/internal/jobs/member-notifications" \
+            --header "Authorization: Bearer $INTERNAL_CRON_SECRET" \
+            --header "Content-Type: application/json" \
+            --fail-with-body --silent --show-error \
+            --connect-timeout 10 --max-time 120)
+          CURL_EXIT=$?
+          set -e
+          if [ "$CURL_EXIT" -ne 0 ]; then
+            echo "::error::Member notification job failed or returned an incomplete HTTP result (including 409/503)."
+            echo "Response details:"
+            echo "$RESPONSE"
+            exit "$CURL_EXIT"
+          fi
+          echo "Member notification endpoint returned success. Execution summary:"
+          echo "$RESPONSE"

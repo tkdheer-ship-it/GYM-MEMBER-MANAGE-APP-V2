@@ -38,7 +38,7 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
   members,
   onMessageSent,
 }) => {
-  const { gym } = useAuth();
+  const { gym, user } = useAuth();
   const [testSendEnabled, setTestSendEnabled] = useState<boolean>(false);
   const [checkingStatus, setCheckingStatus] = useState<boolean>(true);
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
@@ -53,7 +53,8 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
   const [apiResult, setApiResult] = useState<TestApiResponse | null>(null);
   const [showRawJson, setShowRawJson] = useState<boolean>(false);
 
-  // Check backend ENABLE_WHATSAPP_TEST_SEND configuration
+
+  // Check the backend's fail-closed live-send gate.
   useEffect(() => {
     let isMounted = true;
     const checkConfig = async () => {
@@ -139,24 +140,9 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
     setSending(true);
     setApiResult(null);
 
-    // Prepare body parameters in the exact approved order:
-    // Parameter 1: Member name
-    // Parameter 2: Gym name
-    // Parameter 3: Membership expiry date
-    const bodyParameters: string[] = isReminder
-      ? [memberName.trim(), gymName.trim(), expiryDate.trim()]
-      : [];
-
-    // Exact language code confirmed from Meta GET message_templates API:
-    // - gym_membership_expiry_reminder: 'en'
-    // - hello_world: 'en_US'
-    const languageCode = selectedTemplate === 'gym_membership_expiry_reminder' ? 'en' : 'en_US';
-
     const requestPayload = {
       memberId: selectedMemberId,
       templateName: selectedTemplate,
-      languageCode,
-      bodyParameters,
     };
 
     try {
@@ -206,6 +192,8 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
     }
   };
 
+  if (!user || !['admin', 'owner', 'super_admin'].includes(user.role) || !user.gymId) return null;
+
   return (
     <div className="border border-hairline bg-paper p-6 space-y-6 shadow-sm">
       {/* Header & Status */}
@@ -233,12 +221,12 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
           ) : testSendEnabled ? (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 font-mono text-[11px] uppercase tracking-wider bg-mint/10 border border-mint/40 text-forest">
               <span className="w-2 h-2 rounded-full bg-mint animate-pulse" />
-              ENABLE_WHATSAPP_TEST_SEND: ACTIVE
+              WHATSAPP_LIVE_SEND_ENABLED: ACTIVE
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 font-mono text-[11px] uppercase tracking-wider bg-gold/15 border border-gold/40 text-forest">
               <span className="w-2 h-2 rounded-full bg-gold" />
-              ENABLE_WHATSAPP_TEST_SEND: DISABLED
+              WHATSAPP_LIVE_SEND_ENABLED: DISABLED
             </span>
           )}
         </div>
@@ -251,7 +239,7 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
           <div>
             <p className="font-semibold">WhatsApp test sending is disabled on this server.</p>
             <p className="text-grid mt-0.5">
-              The send button is disabled because <code className="font-mono font-bold">ENABLE_WHATSAPP_TEST_SEND</code> is currently <code className="font-mono font-bold">false</code>. Set <code className="font-mono font-bold">ENABLE_WHATSAPP_TEST_SEND=true</code> in your environment variables to enable live test sends.
+              Real sends require <code className="font-mono font-bold">WHATSAPP_LIVE_SEND_ENABLED</code> to be explicitly enabled on the server. Missing configuration keeps sending disabled. The old test-send flag does not enable live sending.
             </p>
           </div>
         </div>
@@ -390,8 +378,8 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
                   <input
                     type="text"
                     value={memberName}
-                    onChange={(e) => setMemberName(e.target.value)}
                     placeholder="e.g. Rahul Sharma"
+                    readOnly
                     className="w-full border border-hairline bg-paper pl-8 pr-3 py-2 text-sm focus:outline-none focus:border-forest font-body"
                     required
                   />
@@ -408,8 +396,8 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
                   <input
                     type="text"
                     value={gymName}
-                    onChange={(e) => setGymName(e.target.value)}
                     placeholder="e.g. Iron Paradise Gym"
+                    readOnly
                     className="w-full border border-hairline bg-paper pl-8 pr-3 py-2 text-sm focus:outline-none focus:border-forest font-body"
                     required
                   />
@@ -426,8 +414,8 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
                   <input
                     type="text"
                     value={expiryDate}
-                    onChange={(e) => setExpiryDate(e.target.value)}
                     placeholder="YYYY-MM-DD (e.g. 2026-10-31)"
+                    readOnly
                     className="w-full border border-hairline bg-paper pl-8 pr-3 py-2 text-sm focus:outline-none focus:border-forest font-body"
                     required
                   />
@@ -467,7 +455,7 @@ export const WhatsAppReviewTestPanel: React.FC<WhatsAppReviewTestPanelProps> = (
         {isReminder && selectedMemberId && !hasValidReminderParams && (
           <div className="flex items-center gap-2 p-2 bg-gold/15 border border-gold/40 text-forest text-xs font-body">
             <AlertCircle className="w-4 h-4 text-gold shrink-0" />
-            <span>Please provide Member Name, Gym Name, and Expiry Date for the template parameters before sending.</span>
+            <span>Select a member with a name and expiry date so the server can build the approved template parameters.</span>
           </div>
         )}
 

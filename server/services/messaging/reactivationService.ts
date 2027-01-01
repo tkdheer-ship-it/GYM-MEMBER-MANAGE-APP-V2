@@ -1,11 +1,16 @@
 import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { toProviderPhoneDigits, normalizeIndianMobile } from '../../utils/phone';
-import { sendWhatsAppTemplate } from './metaWhatsAppProvider';
+import { sendWhatsAppForEligibleMember } from './sendBoundary';
+import { isProviderTransportPermitted, productionProviderTransport } from './providerTransport';
+import { BUSINESS_TIME_ZONE, calendarDateInZone } from '../../../src/utils/calendarDate';
+import { advanceKeysetCursor, readKeysetPage } from '../jobs/keysetPagination';
+import { persistReactivationProviderResult } from './providerResultPersistence';
+import { reserveReactivationAttempt } from './reactivationReservation';
 import {
   WhatsAppTemplateSendInput,
   MetaProviderResult,
-  WhatsAppProviderFn
+  WhatsAppProviderTransport
 } from './types';
 
 export interface ReactivationStageDef {
@@ -13,6 +18,7 @@ export interface ReactivationStageDef {
   intentKeyPrefix: string;
   calculateDueDate: (expiryDate: string) => string;
 }
+const MAX_REACTIVATION_CYCLES_PER_GYM = 100;
 
 /** Accept only real calendar dates in the application's YYYY-MM-DD format. */
 export function isCalendarDate(value: string): boolean {
@@ -68,6 +74,10 @@ export const REACTIVATION_STAGES: ReactivationStageDef[] = [
   { code: '36M', intentKeyPrefix: 'REACTIVATION_36M', calculateDueDate: (d) => addCalendarMonthsToDate(d, 36) },
 ];
 
+export function reactivationBusinessDate(now: Date = new Date()): string {
+  return calendarDateInZone(now, BUSINESS_TIME_ZONE);
+}
+
 export interface ReactivationDispatchResult {
   ok: boolean;
   skipped?: boolean;
@@ -87,7 +97,7 @@ export interface ProcessReactivationCycleInput {
   gymId: string;
   asOfDate?: string; // YYYY-MM-DD, defaults to today
   prisma?: PrismaClient;
-  customProvider?: WhatsAppProviderFn;
+  transport?: WhatsAppProviderTransport;
   dryRun?: boolean; // If true, calculates eligibility with ZERO database writes or provider calls
 }
 
@@ -117,7 +127,7 @@ export async function processReactivationForCycle(
     return { ok: false, skipped: true, reason: 'Invalid gymId or cycleId' };
   }
 
-  const todayStr = input.asOfDate || new Date().toISOString().split('T')[0];
+  const todayStr = input.asOfDate || reactivationBusinessDate();
   if (!isCalendarDate(todayStr)) {
     return { ok: false, skipped: true, reason: 'Invalid evaluation date' };
   }
@@ -156,6 +166,10 @@ export async function processReactivationForCycle(
   // Multi-tenant check
   if (cycle.gymId !== cleanGymId || cycle.member.gymId !== cleanGymId) {
     return { ok: false, skipped: true, reason: 'Cross-gym mismatch: cycle or member belongs to another gym' };
+  }
+
+  if (cycle.member.archivedAt) {
+    return { ok: false, skipped: true, reason: 'Member is archived' };
   }
 
   if (!isCalendarDate(cycle.expiryDate)) {
@@ -244,6 +258,9 @@ export async function processReactivationForCycle(
       status: true,
       providerStatus: true,
       providerMessageId: true,
+      attemptCount: true,
+      maxAttempts: true,
+      nextAttemptAt: true,
       updatedAt: true
     }
   });
@@ -324,74 +341,21 @@ export async function processReactivationForCycle(
     };
   }
 
-  if (!input.customProvider && process.env.ENABLE_WHATSAPP_TEST_SEND !== 'true') {
-    return { ok: false, skipped: true, reason: 'WhatsApp sending is disabled', stageCode: targetStage.code, intentKey };
+  const transport = input.transport || productionProviderTransport;
+  if (!isProviderTransportPermitted(transport)) {
+    return { ok: false, skipped: true, reason: 'WhatsApp live sending or provider configuration is disabled', stageCode: targetStage.code, intentKey };
   }
 
-  // Reuse a known simulated or explicitly retryable intent. Never reclaim
-  // an in-flight attempt whose provider outcome is unknown.
-  let dispatchRecord: { id: string };
-  const existingIntent = existingDispatches.find(d => d.logicalIntentKey === intentKey);
-  if (existingIntent) {
-    const reclaimable = !existingIntent.providerMessageId && (
-      (existingIntent.providerStatus === 'test_mode' && ['SENT', 'FAILED'].includes(existingIntent.status)) ||
-      (existingIntent.status === 'FAILED' && existingIntent.providerStatus === 'retryable_failure')
-    );
-    if (!reclaimable) {
-      return { ok: false, skipped: true, reason: 'Intent already claimed or requires reconciliation', intentKey };
-    }
-    const claim = await prismaInstance.reminderDispatch.updateMany({
-      where: {
-        id: existingIntent.id, status: existingIntent.status,
-        providerStatus: existingIntent.providerStatus, providerMessageId: null,
-        updatedAt: existingIntent.updatedAt
-      },
-      data: {
-        status: 'QUEUED', providerStatus: 'pending', messageId: null,
-        attemptCount: { increment: 1 }, lastAttemptAt: new Date()
-      }
-    });
-    if (claim.count !== 1) {
-      return { ok: false, skipped: true, reason: 'Intent already claimed', intentKey };
-    }
-    dispatchRecord = existingIntent;
-  } else {
-    try {
-      dispatchRecord = await prismaInstance.reminderDispatch.create({
-        data: {
-          gymId: cleanGymId, memberId: cycle.memberId, cycleId: cleanCycleId,
-          reminderType: 'reactivation', templateName: 'gym_member_reactivation',
-          templateLanguage: 'en_IN', status: 'QUEUED', logicalIntentKey: intentKey,
-          provider: 'meta', attemptCount: 1, lastAttemptAt: new Date()
-        }
-      });
-    } catch (createErr: any) {
-      if (createErr?.code === 'P2002') {
-        return { ok: false, skipped: true, reason: 'Concurrent intent already claimed', intentKey };
-      }
-      throw createErr;
-    }
+  // Reserve/reclaim the dispatch, create its Message, and link both records in
+  // one serializable transaction. Provider invocation happens after commit.
+  const reservation = await reserveReactivationAttempt(prismaInstance, {
+    gymId: cleanGymId, memberId: cycle.memberId, cycleId: cleanCycleId, intentKey, now: new Date(),
+  });
+  if (reservation.reserved === false) {
+    return { ok: false, skipped: true, reason: reservation.reason, intentKey };
   }
-
-  // 9. Reserve Message row
-  const message = await prismaInstance.message.create({
-    data: {
-      type: 'Reactivation',
-      gymId: cleanGymId,
-      memberId: cycle.memberId,
-      templateName: 'gym_member_reactivation',
-      status: 'QUEUED',
-      channel: 'WHATSAPP',
-      provider: 'meta',
-      sent_at: new Date().toISOString()
-    }
-  });
-
-  // Link message to dispatchRecord
-  await prismaInstance.reminderDispatch.update({
-    where: { id: dispatchRecord.id },
-    data: { messageId: message.id }
-  });
+  const dispatchId = reservation.dispatchId;
+  const messageId = reservation.messageId;
 
   // 10. Prepare WhatsApp Cloud API Payload
   // Variables: {{1}} Member Name, {{2}} Gym Name
@@ -407,105 +371,43 @@ export async function processReactivationForCycle(
 
   let providerResult: MetaProviderResult;
   try {
-    providerResult = await (input.customProvider || sendWhatsAppTemplate)(templateInput);
+    providerResult = await sendWhatsAppForEligibleMember(prismaInstance, {
+      ...templateInput, gymId: cleanGymId, memberId: cycle.memberId,
+    }, transport);
   } catch (error) {
     const failureReason = error instanceof Error ? error.message : 'Unknown provider exception';
-    await prismaInstance.message.update({
-      where: { id: message.id },
-      data: {
-        status: 'QUEUED',
-        providerStatus: 'unknown_outcome',
-        failureReason
-      }
-    });
-    await prismaInstance.reminderDispatch.update({
-      where: { id: dispatchRecord.id },
-      data: {
-        status: 'QUEUED',
-        providerStatus: 'unknown_outcome',
-        lastAttemptAt: new Date()
-      }
+    await persistReactivationProviderResult(prismaInstance, {
+      gymId: cleanGymId, memberId: cycle.memberId, dispatchId,
+      messageId, now: new Date(),
+      result: { ok: false, outcome: 'unknown', retryable: false, failureReason },
     });
     return {
-      ok: false,
-      stageCode: targetStage.code,
-      intentKey,
-      dispatchId: dispatchRecord.id,
-      messageId: message.id,
-      providerStatus: 'unknown_outcome',
-      failureReason
+      ok: false, stageCode: targetStage.code, intentKey, dispatchId,
+      messageId, providerStatus: 'unknown_outcome', failureReason,
     };
   }
 
-  // 12. Update Message and ReminderDispatch rows
-  if (providerResult.ok && providerResult.providerMessageId?.trim()) {
-    const finalProviderMessageId = providerResult.providerMessageId;
-    const finalProviderStatus = providerResult.providerStatus || 'accepted';
-
-    await prismaInstance.message.update({
-      where: { id: message.id },
-      data: {
-        status: 'SENT',
-        providerMessageId: finalProviderMessageId,
-        providerStatus: finalProviderStatus,
-        failureReason: null
-      }
-    });
-
-    await prismaInstance.reminderDispatch.update({
-      where: { id: dispatchRecord.id },
-      data: {
-        status: 'SENT',
-        providerMessageId: finalProviderMessageId,
-        providerStatus: finalProviderStatus,
-        lastAttemptAt: new Date()
-      }
-    });
-
+  const persisted = await persistReactivationProviderResult(prismaInstance, {
+    gymId: cleanGymId, memberId: cycle.memberId, dispatchId,
+    messageId, now: new Date(), result: providerResult,
+  });
+  if (persisted.outcome === 'sent' && providerResult.ok && providerResult.providerMessageId?.trim()) {
     return {
-      ok: true,
-      stageCode: targetStage.code,
-      intentKey,
-      dispatchId: dispatchRecord.id,
-      messageId: message.id,
-      providerStatus: finalProviderStatus,
-      providerMessageId: finalProviderMessageId
-    };
-  } else {
-    // Provider failure: Record failure, DO NOT modify financial or membership data
-    const failureReason =
-      'failureReason' in providerResult && providerResult.failureReason
-        ? providerResult.failureReason
-        : 'Provider rejected reactivation message';
-
-    await prismaInstance.message.update({
-      where: { id: message.id },
-      data: {
-        status: 'FAILED',
-        providerStatus: 'retryable' in providerResult && providerResult.retryable ? 'retryable_failure' : 'failed',
-        failureReason
-      }
-    });
-
-    await prismaInstance.reminderDispatch.update({
-      where: { id: dispatchRecord.id },
-      data: {
-        status: 'FAILED',
-        providerStatus: 'retryable' in providerResult && providerResult.retryable ? 'retryable_failure' : 'failed',
-        lastAttemptAt: new Date()
-      }
-    });
-
-    return {
-      ok: false,
-      stageCode: targetStage.code,
-      intentKey,
-      dispatchId: dispatchRecord.id,
-      messageId: message.id,
-      providerStatus: 'failed',
-      failureReason
+      ok: true, stageCode: targetStage.code, intentKey, dispatchId,
+      messageId, providerStatus: persisted.providerStatus,
+      providerMessageId: providerResult.providerMessageId,
     };
   }
+  if (persisted.outcome === 'stale') {
+    return { ok: false, skipped: true, intentKey, reason: 'Provider result raced with dispatch reconciliation' };
+  }
+  const failureReason = providerResult.ok
+    ? 'Provider accepted without a message ID; reconciliation is required'
+    : ('failureReason' in providerResult ? providerResult.failureReason : undefined) || 'Provider rejected reactivation message';
+  return {
+    ok: false, stageCode: targetStage.code, intentKey, dispatchId,
+    messageId, providerStatus: persisted.providerStatus, failureReason,
+  };
 }
 
 /**
@@ -522,7 +424,7 @@ export async function evaluateReactivationRemindersForGym(
   options?: {
     asOfDate?: string;
     prisma?: PrismaClient;
-    customProvider?: WhatsAppProviderFn;
+    transport?: WhatsAppProviderTransport;
     dryRun?: boolean;
   }
 ): Promise<{
@@ -531,7 +433,9 @@ export async function evaluateReactivationRemindersForGym(
   evaluatedCycles: number;
   dispatched: ReactivationDispatchResult[];
   failedCycles: number;
+  unresolvedCycles: number;
   skippedCycles: number;
+  candidatesLimited: boolean;
 }> {
   const prismaInstance = options?.prisma || new PrismaClient();
   const cleanGymId = gymId.trim();
@@ -552,59 +456,68 @@ export async function evaluateReactivationRemindersForGym(
       evaluatedCycles: 0,
       dispatched: [],
       failedCycles: 0,
-      skippedCycles: 0
+      unresolvedCycles: 0,
+      skippedCycles: 0,
+      candidatesLimited: false
     };
   }
 
-  const todayStr = options?.asOfDate || new Date().toISOString().split('T')[0];
+  const todayStr = options?.asOfDate || reactivationBusinessDate();
 
   // Fetch candidate expired cycles
-  const candidateCycles = await prismaInstance.membershipCycle.findMany({
-    where: {
-      gymId: cleanGymId,
-      OR: [
-        { status: 'EXPIRED' },
-        { expiryDate: { lt: todayStr } }
-      ]
-    },
-    include: {
-      member: true
-    },
-    orderBy: {
-      cycleNumber: 'desc'
-    }
-  });
+  const cycleCursor = `reactivation:cycles:${cleanGymId}`;
+  const cyclePage = await readKeysetPage(prismaInstance, cycleCursor, MAX_REACTIVATION_CYCLES_PER_GYM,
+    (after, take) => prismaInstance.membershipCycle.findMany({
+      where: {
+        gymId: cleanGymId,
+        member: { is: { archivedAt: null } },
+        OR: [{ status: 'EXPIRED' }, { expiryDate: { lt: todayStr } }],
+        ...(after ? { id: { gt: after } } : {}),
+      },
+      include: { member: true },
+      orderBy: { id: 'asc' },
+      take,
+    }));
+  const candidatesLimited = cyclePage.hasMore;
+  const selectedCycles = cyclePage.items;
 
   const dispatchedResults: ReactivationDispatchResult[] = [];
   let failedCycles = 0;
+  let unresolvedCycles = 0;
   let skippedCycles = 0;
 
-  for (const cycle of candidateCycles) {
+  for (const cycle of selectedCycles) {
     try {
       const result = await processReactivationForCycle({
         cycleId: cycle.id,
         gymId: cleanGymId,
         asOfDate: todayStr,
         prisma: prismaInstance,
-        customProvider: options?.customProvider,
+        transport: options?.transport,
         dryRun: options?.dryRun
       });
-      if (result.skipped) skippedCycles++;
+      if (result.providerStatus === 'unknown_outcome' ||
+          (result.skipped && /unresolved|reconciliation|already claimed/i.test(result.reason || ''))) unresolvedCycles++;
+      else if (result.skipped) skippedCycles++;
       else if (!result.ok) failedCycles++;
       else dispatchedResults.push(result);
     } catch {
       // A failed evaluation should not hide the remaining cycles in this gym.
       failedCycles++;
+    } finally {
+      await advanceKeysetCursor(prismaInstance, cycleCursor, cycle.id);
     }
   }
 
   return {
     gymId: cleanGymId,
     configActive: true,
-    evaluatedCycles: candidateCycles.length,
+    evaluatedCycles: selectedCycles.length,
     dispatched: dispatchedResults,
     failedCycles,
-    skippedCycles
+    unresolvedCycles,
+    skippedCycles,
+    candidatesLimited
   };
 }
 
@@ -615,7 +528,10 @@ export interface AllGymsReactivationSummary {
   totalDispatched: number;
   totalSkipped: number;
   totalFailedCycles: number;
+  totalUnresolvedCycles: number;
   totalWouldDispatch: number;
+  gymsLimited: boolean;
+  candidateLimitedGyms: number;
 }
 
 /**
@@ -632,7 +548,7 @@ export async function evaluateReactivationForAllEnabledGyms(
   options?: {
     asOfDate?: string;
     prisma?: PrismaClient;
-    customProvider?: WhatsAppProviderFn;
+    transport?: WhatsAppProviderTransport;
     dryRun?: boolean;
     forcedGymFailureId?: string; // Testing hook for partial failure simulation
   }
@@ -640,24 +556,24 @@ export async function evaluateReactivationForAllEnabledGyms(
   const prismaInstance = options?.prisma || new PrismaClient();
 
   // 1. Query ReminderConfig where type='reactivation' and is_active=true
-  const activeConfigs = await prismaInstance.reminderConfig.findMany({
-    where: {
-      type: 'reactivation',
-      is_active: true
-    },
-    select: {
-      gymId: true
-    }
-  });
+  const gymsCursor = 'reactivation:gyms';
+  const gymPage = await readKeysetPage(prismaInstance, gymsCursor, 50,
+    (after, take) => prismaInstance.reminderConfig.findMany({
+      where: { type: 'reactivation', is_active: true, ...(after ? { gymId: { gt: after } } : {}) },
+      select: { gymId: true }, orderBy: { gymId: 'asc' }, take,
+    }));
 
-  const enabledGymIds = Array.from(new Set(activeConfigs.map((c) => c.gymId)));
+  const gymsLimited = gymPage.hasMore;
+  const enabledGymIds = Array.from(new Set(gymPage.items.map((c) => c.gymId)));
 
   let gymsSucceeded = 0;
   let gymsFailed = 0;
   let totalDispatched = 0;
   let totalSkipped = 0;
   let totalFailedCycles = 0;
+  let totalUnresolvedCycles = 0;
   let totalWouldDispatch = 0;
+  let candidateLimitedGyms = 0;
 
   for (const gymId of enabledGymIds) {
     try {
@@ -666,15 +582,19 @@ export async function evaluateReactivationForAllEnabledGyms(
       }
 
       const result = await evaluateReactivationRemindersForGym(gymId, options);
-      if (result.failedCycles > 0) gymsFailed++;
+      if (result.candidatesLimited) candidateLimitedGyms++;
+      if (result.failedCycles > 0 || result.unresolvedCycles > 0) gymsFailed++;
       else gymsSucceeded++;
       totalWouldDispatch += result.dispatched.filter(item => item.wouldDispatch).length;
       totalDispatched += result.dispatched.filter(item => !item.wouldDispatch).length;
       totalSkipped += result.skippedCycles;
       totalFailedCycles += result.failedCycles;
-    } catch (err: any) {
+      totalUnresolvedCycles += result.unresolvedCycles;
+    } catch {
       gymsFailed++;
-      console.error(`[Reactivation All-Gym Error] Evaluation failed for gym ${gymId}:`, err?.message || err);
+      console.error('[Reactivation All-Gym Error] A gym evaluation failed.');
+    } finally {
+      await advanceKeysetCursor(prismaInstance, gymsCursor, gymId);
     }
   }
 
@@ -685,7 +605,10 @@ export async function evaluateReactivationForAllEnabledGyms(
     totalDispatched,
     totalSkipped,
     totalFailedCycles,
-    totalWouldDispatch
+    totalUnresolvedCycles,
+    totalWouldDispatch,
+    gymsLimited,
+    candidateLimitedGyms
   };
 }
 

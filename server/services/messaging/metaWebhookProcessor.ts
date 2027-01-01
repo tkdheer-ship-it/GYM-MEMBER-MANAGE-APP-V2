@@ -7,6 +7,10 @@ type WebhookTransaction = {
   reminderDispatch: {
     updateMany(args: any): Promise<{ count: number }>;
   };
+  paymentReceiptOutbox?: {
+    findUnique(args: any): Promise<any | null>;
+    updateMany(args: any): Promise<{ count: number }>;
+  };
 };
 type WebhookPrisma = {
   $transaction<T>(callback: (tx: WebhookTransaction) => Promise<T>): Promise<T>;
@@ -32,6 +36,21 @@ export async function processMetaWhatsAppStatusEvents(
       const message = matches[0];
       const messageWhere = { id: message.id };
       const dispatchWhere = { messageId: message.id };
+      const updateReceipt = async (status: 'SENT' | 'DELIVERED' | 'FAILED') => {
+        if (!tx.paymentReceiptOutbox) return;
+        const receipt = await tx.paymentReceiptOutbox.findUnique({
+          where: { providerMessageId: event.providerMessageId },
+          select: { paymentId: true, providerStatus: true, payment: { select: { gymId: true, memberId: true } } },
+        });
+        if (!receipt || receipt.payment.gymId !== message.gymId || receipt.payment.memberId !== message.memberId ||
+            (receipt.providerStatus || '').startsWith('operator_confirmed_')) return;
+        await tx.paymentReceiptOutbox.updateMany({
+          where: { paymentId: receipt.paymentId, providerMessageId: event.providerMessageId,
+            providerStatus: receipt.providerStatus },
+          data: { status, providerStatus: event.providerStatus,
+            ...(status === 'FAILED' ? { failureReason: event.failureReason || 'WhatsApp delivery failed' } : { failureReason: null }) },
+        });
+      };
       if (event.messageStatus === 'SENT') {
         if (['DELIVERED', 'FAILED'].includes(message.status)) return;
         // SENT is non-terminal. It cannot overwrite DELIVERED or FAILED.
@@ -59,6 +78,7 @@ export async function processMetaWhatsAppStatusEvents(
             ...(event.timestamp ? { sentAt: event.timestamp } : {}),
           },
         });
+        await updateReceipt('SENT');
         return;
       }
       if (event.messageStatus === 'DELIVERED') {
@@ -82,6 +102,7 @@ export async function processMetaWhatsAppStatusEvents(
             ...(event.timestamp ? { deliveredAt: event.timestamp } : {}),
           },
         });
+        await updateReceipt('DELIVERED');
         return;
       }
       if (event.messageStatus === 'FAILED') {
@@ -111,6 +132,7 @@ export async function processMetaWhatsAppStatusEvents(
             ...(event.timestamp ? { failedAt: event.timestamp } : {}),
           },
         });
+        await updateReceipt('FAILED');
         return;
       }
       // Unknown provider statuses update metadata only on non-terminal records.

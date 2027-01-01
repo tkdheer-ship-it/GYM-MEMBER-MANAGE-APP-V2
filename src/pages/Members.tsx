@@ -36,8 +36,10 @@ export const Members: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { refreshMembers: refreshStoreMembers, openMemberDetail } = useAppStore();
   const [dbMembers, setDbMembers] = useState<Member[]>([]);
+  const [archivedMembers, setArchivedMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [archivedError, setArchivedError] = useState<string | null>(null);
 
   // Membership plans pricing state
   const [membershipPlans, setMembershipPlans] = useState<MembershipPlan[]>([]);
@@ -64,33 +66,45 @@ export const Members: React.FC = () => {
     }
   }, [searchParams, dbMembers]);
 
-  const fetchMembers = async (retryCount = 0) => {
+  const fetchMembers = async () => {
+    setLoading(true);
     try {
-      const response = await fetch('/api/members', { credentials: 'include' });
-      
-      if (response.status === 401) {
-        throw new Error('Not authenticated');
+      const response = await fetchWithTimeout('/api/members', { credentials: 'include' });
+      if (response.status === 401) throw new Error('Your session has expired. Please sign in again.');
+      if (response.status === 403) throw new Error('You do not have access to members for this gym.');
+      if (!response.ok) throw new Error('Members could not be loaded. Please try again.');
+      if (!response.headers.get('content-type')?.includes('application/json')) {
+        throw new Error('The member service is unavailable. Please try again.');
       }
-
-      const contentType = response.headers.get('content-type');
-      if (contentType && contentType.includes('text/html')) {
-        if (retryCount < 5) {
-          setTimeout(() => fetchMembers(retryCount + 1), 2000);
-          return;
-        }
-        throw new Error('Backend is starting up. Please refresh in a moment.');
-      }
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch members');
-      }
-      
-      const data = await response.json();
+      const data: unknown = await response.json();
+      if (!Array.isArray(data)) throw new Error('The member service returned an unexpected response. Please try again.');
       setDbMembers(data);
-      setLoading(false);
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      setError(err instanceof Error && (
+        err.message === 'Your session has expired. Please sign in again.' ||
+        err.message === 'You do not have access to members for this gym.' ||
+        err.message === 'Members could not be loaded. Please try again.' ||
+        err.message === 'The member service is unavailable. Please try again.' ||
+        err.message === 'The member service returned an unexpected response. Please try again.' ||
+        err.message.startsWith('Request timed out.')
+      ) ? err.message : 'Members could not be loaded. Check your connection and try again.');
+    } finally {
       setLoading(false);
+    }
+  };
+
+  const fetchArchivedMembers = async () => {
+    setArchivedError(null);
+    try {
+      const response = await fetchWithTimeout('/api/members/archived', { credentials: 'include' });
+      if (!response.ok) throw new Error('Archived members could not be loaded. Please try again.');
+      const data: unknown = await response.json();
+      if (!Array.isArray(data)) throw new Error('Unexpected archived members response.');
+      setArchivedMembers(data);
+    } catch {
+      setArchivedMembers([]);
+      setArchivedError('Archived members could not be loaded. Please try again.');
     }
   };
 
@@ -167,6 +181,7 @@ export const Members: React.FC = () => {
 
   useEffect(() => {
     fetchMembers();
+    fetchArchivedMembers();
     fetchMembershipPlans();
   }, []);
   const [search, setSearch] = useState('');
@@ -685,10 +700,11 @@ export const Members: React.FC = () => {
     }
   }, [dbMembers]);
 
-  const filteredMembers = dbMembers.filter(m => {
+  const sourceMembers = filterStatus === 'Archived' ? archivedMembers : dbMembers;
+  const filteredMembers = sourceMembers.filter(m => {
     const matchesSearch = m.name.toLowerCase().includes(search.toLowerCase()) || m.phone.includes(search);
     const matchesStatus =
-      filterStatus === 'All'
+      filterStatus === 'All' || filterStatus === 'Archived'
         ? true
         : filterStatus === 'Action Required' || filterStatus === 'action-required'
         ? m.status === 'Expiring Soon' || m.status === 'Expired' || (m.pending_dues || 0) > 0
@@ -780,33 +796,45 @@ export const Members: React.FC = () => {
       className: 'w-[17%] xl:w-auto',
       render: (m) => (
         <div className="flex items-center gap-1.5 sm:gap-2 xl:gap-3 whitespace-nowrap">
-          <button 
-            type="button"
-            className="font-mono text-[9px] sm:text-[9.5px] xl:text-[10px] uppercase tracking-wider text-forest hover:text-forest/80 font-semibold underline cursor-pointer py-0.5"
-            onClick={() => openRenewalModal(m)}
-          >
-            Renew
-          </button>
-          <button 
-            type="button"
-            className="font-mono text-[9px] sm:text-[9.5px] xl:text-[10px] uppercase tracking-wider text-grid hover:text-forest underline cursor-pointer py-0.5 font-medium"
-            onClick={() => {
-              setConsentActionError(null);
-              setConsentActionSuccess(null);
-              setEditAffirmativeConsent(false);
-              setEditConsentSource('WALK_IN');
-              setEditingMember(m);
-            }}
-          >
-            Edit
-          </button>
-          <button 
-            type="button"
-            className="font-mono text-[9px] sm:text-[9.5px] xl:text-[10px] uppercase tracking-wider text-red-600 hover:text-red-700 underline cursor-pointer py-0.5 font-medium"
-            onClick={() => setMemberToDelete(m.id)}
-          >
-            Delete
-          </button>
+          {filterStatus === 'Archived' ? (
+            <button
+              type="button"
+              className="font-mono text-[9px] sm:text-[9.5px] xl:text-[10px] uppercase tracking-wider text-forest hover:text-forest/80 font-semibold underline cursor-pointer py-0.5"
+              onClick={() => handleRestoreMember(m.id)}
+            >
+              Restore
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="font-mono text-[9px] sm:text-[9.5px] xl:text-[10px] uppercase tracking-wider text-forest hover:text-forest/80 font-semibold underline cursor-pointer py-0.5"
+                onClick={() => openRenewalModal(m)}
+              >
+                Renew
+              </button>
+              <button
+                type="button"
+                className="font-mono text-[9px] sm:text-[9.5px] xl:text-[10px] uppercase tracking-wider text-grid hover:text-forest underline cursor-pointer py-0.5 font-medium"
+                onClick={() => {
+                  setConsentActionError(null);
+                  setConsentActionSuccess(null);
+                  setEditAffirmativeConsent(false);
+                  setEditConsentSource('WALK_IN');
+                  setEditingMember(m);
+                }}
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                className="font-mono text-[9px] sm:text-[9.5px] xl:text-[10px] uppercase tracking-wider text-red-600 hover:text-red-700 underline cursor-pointer py-0.5 font-medium"
+                onClick={() => setMemberToDelete(m.id)}
+              >
+                Archive
+              </button>
+            </>
+          )}
         </div>
       )
     }
@@ -961,44 +989,46 @@ export const Members: React.FC = () => {
   const handleDeleteConfirm = async () => {
     if (!memberToDelete) return;
     const id = memberToDelete;
-    
     try {
       const response = await fetch(`/api/members/${id}`, {
         credentials: 'include',
         method: 'DELETE',
       });
-      
       if (!response.ok) {
-        let errorMsg = 'Failed to delete member';
-        try {
-          const contentType = response.headers.get('content-type');
-          if (contentType && contentType.includes('application/json')) {
-            const data = await response.json();
-            if (data.error) errorMsg = data.error;
-          } else {
-            if (response.status === 404) errorMsg = 'Member not found';
-            if (response.status === 401) errorMsg = 'Not authenticated';
-            if (response.status === 409) errorMsg = 'Member cannot be deleted because payment or message history exists.';
-          }
-        } catch (e) {
-          if (response.status === 404) errorMsg = 'Member not found';
-          if (response.status === 401) errorMsg = 'Not authenticated';
-          if (response.status === 409) errorMsg = 'Member cannot be deleted because payment or message history exists.';
-        }
+        const data = await response.json().catch(() => ({}));
+        let errorMsg = data.error || 'Failed to archive member';
+        if (response.status === 404) errorMsg = data.error || 'Member not found';
+        if (response.status === 401) errorMsg = 'Not authenticated';
         throw new Error(errorMsg);
       }
-      
       setDbMembers(prev => prev.filter(m => m.id !== id));
       if (selectedMember?.id === id) setSelectedMember(null);
       if (editingMember?.id === id) setEditingMember(null);
       setMemberToDelete(null);
-      await fetchMembers();
+      await Promise.all([fetchMembers(), fetchArchivedMembers()]);
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error deleting member');
+      setError(err instanceof Error ? err.message : 'Error archiving member');
       setMemberToDelete(null);
     }
   };
 
+  const handleRestoreMember = async (id: string) => {
+    try {
+      const response = await fetch(`/api/members/${id}/restore`, {
+        credentials: 'include',
+        method: 'POST',
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to restore member');
+      }
+      await Promise.all([fetchMembers(), fetchArchivedMembers()]);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error restoring member');
+    }
+  };
 
   const handleAdd = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -1151,17 +1181,6 @@ export const Members: React.FC = () => {
     }
   };
 
-  if (error) {
-    return (
-      <div className="max-w-6xl mx-auto space-y-8 animate-in fade-in duration-300">
-        <PageHeader title="Members" description="Manage gym members and subscriptions." />
-        <div className="border border-red-500/20 bg-red-500/5 p-4 text-red-500 font-mono text-sm">
-          Error: {error}
-        </div>
-      </div>
-    );
-  }
-
   const feeNum = feeInput === '' ? 0 : Number(feeInput);
   const paidNum = paidInput === '' ? 0 : Number(paidInput);
   const displayRemainingDue = duesEnabled
@@ -1176,6 +1195,31 @@ export const Members: React.FC = () => {
       }
     }
   }, [duesEnabled, displayRemainingDue]);
+
+  if (error) {
+    return (
+      <div className="max-w-6xl mx-auto space-y-8 animate-in fade-in duration-300">
+        <PageHeader title="Members" description="Manage gym members and subscriptions." />
+        <div role="alert" className="border border-red-500/20 bg-red-500/5 p-4 text-red-500 font-mono text-sm">
+          <p className="font-body">{error}</p>
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-3"
+            onClick={() => {
+              setError(null);
+              setLoading(true);
+              void fetchMembers();
+              void fetchArchivedMembers();
+              void fetchMembershipPlans();
+            }}
+          >
+            Try again
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   const renewFeeNum = renewFeeInput === '' ? 0 : Number(renewFeeInput);
   const previousDues = renewingMember ? renewingMember.pending_dues : 0;
@@ -1753,11 +1797,11 @@ export const Members: React.FC = () => {
       {memberToDelete && (
         <div className="fixed inset-0 bg-paper/90 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
           <div className="bg-paper border border-hairline p-5 sm:p-8 max-w-md w-full shadow-2xl">
-            <h3 className="font-display text-2xl uppercase mb-6 text-forest">Delete Member</h3>
-            <p className="font-body text-sm mb-6">Are you sure you want to delete this member? This action cannot be undone.</p>
+            <h3 className="font-display text-2xl uppercase mb-6 text-forest">Archive Member</h3>
+            <p className="font-body text-sm mb-6">This will hide the member from the active list while preserving their payment and message history. You can restore them later.</p>
             <div className="flex flex-col sm:flex-row gap-3">
               <Button type="button" variant="outline" className="flex-1" onClick={() => setMemberToDelete(null)}>Cancel</Button>
-              <Button type="button" className="flex-1 bg-red-500 hover:bg-red-600 text-white border-0" onClick={handleDeleteConfirm}>Delete</Button>
+              <Button type="button" className="flex-1 bg-red-500 hover:bg-red-600 text-white border-0" onClick={handleDeleteConfirm}>Archive</Button>
             </div>
           </div>
         </div>
@@ -1791,15 +1835,25 @@ export const Members: React.FC = () => {
           <option value="Active">ACTIVE</option>
           <option value="Expiring Soon">EXPIRING SOON</option>
           <option value="Expired">EXPIRED</option>
+          <option value="Archived">ARCHIVED</option>
         </select>
       </div>
+
+      {filterStatus === 'Archived' && archivedError && (
+        <div role="alert" className="mb-4 border border-red-500/20 bg-red-500/5 p-4 text-sm text-red-500">
+          <p>{archivedError}</p>
+          <Button type="button" variant="outline" className="mt-3" onClick={() => void fetchArchivedMembers()}>
+            Retry archived members
+          </Button>
+        </div>
+      )}
 
       {/* Phone View (< sm): Compact Structured Mobile Row Block */}
       <div className="sm:hidden border border-hairline divide-y divide-hairline bg-paper">
         {loading ? (
           <div className="p-8 text-center font-mono text-xs text-grid">Loading members...</div>
         ) : filteredMembers.length === 0 ? (
-          <div className="p-8 text-center font-body text-xs text-grid">No records found.</div>
+          <div className="p-8 text-center font-body text-xs text-grid">{filterStatus === 'Archived' && archivedError ? 'Archived members are unavailable.' : 'No records found.'}</div>
         ) : (
           paginatedMembers.map((m) => {
             const isConsented = m.whatsappConsentStatus === 'CONSENTED';
@@ -1844,33 +1898,45 @@ export const Members: React.FC = () => {
 
                 {/* Compact Action Line */}
                 <div className="flex items-center justify-end gap-3 pt-0.5">
-                  <button 
-                    type="button"
-                    className="font-mono text-[10px] uppercase tracking-wider text-forest hover:text-forest/80 font-semibold underline py-1 px-1 cursor-pointer"
-                    onClick={() => openRenewalModal(m)}
-                  >
-                    Renew
-                  </button>
-                  <button 
-                    type="button"
-                    className="font-mono text-[10px] uppercase tracking-wider text-grid hover:text-forest underline py-1 px-1 cursor-pointer font-medium"
-                    onClick={() => {
-                      setConsentActionError(null);
-                      setConsentActionSuccess(null);
-                      setEditAffirmativeConsent(false);
-                      setEditConsentSource('WALK_IN');
-                      setEditingMember(m);
-                    }}
-                  >
-                    Edit
-                  </button>
-                  <button 
-                    type="button"
-                    className="font-mono text-[10px] uppercase tracking-wider text-red-600 hover:text-red-700 underline py-1 px-1 cursor-pointer font-medium"
-                    onClick={() => setMemberToDelete(m.id)}
-                  >
-                    Delete
-                  </button>
+                  {filterStatus === 'Archived' ? (
+                    <button
+                      type="button"
+                      className="font-mono text-[10px] uppercase tracking-wider text-forest hover:text-forest/80 font-semibold underline py-1 px-1 cursor-pointer"
+                      onClick={() => handleRestoreMember(m.id)}
+                    >
+                      Restore
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="font-mono text-[10px] uppercase tracking-wider text-forest hover:text-forest/80 font-semibold underline py-1 px-1 cursor-pointer"
+                        onClick={() => openRenewalModal(m)}
+                      >
+                        Renew
+                      </button>
+                      <button
+                        type="button"
+                        className="font-mono text-[10px] uppercase tracking-wider text-grid hover:text-forest underline py-1 px-1 cursor-pointer font-medium"
+                        onClick={() => {
+                          setConsentActionError(null);
+                          setConsentActionSuccess(null);
+                          setEditAffirmativeConsent(false);
+                          setEditConsentSource('WALK_IN');
+                          setEditingMember(m);
+                        }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="font-mono text-[10px] uppercase tracking-wider text-red-600 hover:text-red-700 underline py-1 px-1 cursor-pointer font-medium"
+                        onClick={() => setMemberToDelete(m.id)}
+                      >
+                        Archive
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -1883,6 +1949,7 @@ export const Members: React.FC = () => {
         <Table 
           columns={columns} 
           data={loading ? [] : paginatedMembers} 
+          emptyMessage={filterStatus === 'Archived' && archivedError ? 'Archived members are unavailable.' : 'No records found.'}
           tableClassName="table-fixed xl:table-auto"
           containerClassName="sm:overflow-x-hidden xl:overflow-x-auto"
         />

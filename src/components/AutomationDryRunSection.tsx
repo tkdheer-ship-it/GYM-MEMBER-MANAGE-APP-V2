@@ -343,7 +343,7 @@ export const AutomationDryRunSection: React.FC<AutomationDryRunSectionProps> = (
       {/* Footer Notice */}
       <div className="border-t border-hairline pt-4 flex flex-col sm:flex-row items-center justify-between text-[11px] font-mono text-grid gap-2">
         <span>Target calendar dates evaluated against gym timezone: <strong>{timezone}</strong> (Today: {today})</span>
-        <span>ENABLE_WHATSAPP_TEST_SEND=false</span>
+        <span>WHATSAPP_LIVE_SEND_ENABLED defaults to disabled</span>
       </div>
     </div>
   );

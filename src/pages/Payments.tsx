@@ -13,6 +13,7 @@ import { Payment } from '../types';
 import { formatHumanDate, formatCompactDate, formatDisplayDate, isDueOverdue } from '../utils/dateUtils';
 import { exportFilteredPaymentsToCsv } from '../utils/csvExport';
 import { classifyPayment } from '../utils/paymentClassification';
+import { BUSINESS_TIME_ZONE, calendarDateInZone } from '../utils/calendarDate';
 
 export const Payments: React.FC = () => {
   const { members, refreshMembers } = useAppStore();
@@ -155,20 +156,15 @@ export const Payments: React.FC = () => {
   };
 
   // Compute stats
-  const today = new Date().toISOString().split('T')[0];
-  const thisMonth = new Date().toISOString().slice(0, 7); // YYYY-MM
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth();
-  const currentDate = now.getDate();
+  const today = calendarDateInZone(new Date(), BUSINESS_TIME_ZONE);
+  const thisMonth = today.slice(0, 7); // YYYY-MM in the gym business calendar
 
   const collectedToday = payments
     .filter(p => {
       if (p.status !== 'Completed') return false;
       const dateStr = p.date.split('T')[0];
       if (!dateStr) return false;
-      const [year, month, day] = dateStr.split('-').map(Number);
-      return year === currentYear && (month - 1) === currentMonth && day === currentDate;
+      return dateStr === today;
     })
     .reduce((sum, p) => sum + p.amount, 0);
   const collectedThisMonth = payments
