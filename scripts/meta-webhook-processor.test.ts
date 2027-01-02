@@ -7,6 +7,8 @@ function makeStore(messageStatus = 'QUEUED') {
     providerMessageId: 'wamid-1',
     status: messageStatus,
     providerStatus: 'accepted',
+    gymId: 'gym-a',
+    memberId: 'member-a',
   }];
   const dispatches: any[] = [{
     id: 'dispatch-1',
@@ -18,7 +20,7 @@ function makeStore(messageStatus = 'QUEUED') {
     reconciledAt: null,
     reconciliationNotes: null,
   }];
-  const tx = {
+  const tx: any = {
     message: {
       findMany: async ({ where }: any) =>
         messages.filter((m) => m.providerMessageId === where.providerMessageId),
@@ -64,6 +66,21 @@ test('DELIVERED updates the message and linked dispatch together', async () => {
   assert.equal(store.dispatches[0].status, 'DELIVERED');
   assert.equal(store.messages[0].deliveredAt.toISOString(), '2026-12-26T05:00:00.000Z');
   assert.equal(store.dispatches[0].deliveredAt.toISOString(), '2026-12-26T05:00:00.000Z');
+});
+test('payment receipt webhook updates only its tenant-matched outbox row', async () => {
+  const store = makeStore();
+  const receipt: any = { paymentId: 'p1', providerMessageId: 'wamid-1', providerStatus: 'accepted', status: 'SENT',
+    payment: { gymId: 'gym-a', memberId: 'member-a' } };
+  store.tx.paymentReceiptOutbox = {
+    findUnique: async () => receipt,
+    updateMany: async ({ where, data }: any) => {
+      if (where.paymentId !== receipt.paymentId || where.providerStatus !== receipt.providerStatus) return { count: 0 };
+      Object.assign(receipt, data); return { count: 1 };
+    },
+  };
+  await processMetaWhatsAppStatusEvents(store.prisma, [event('DELIVERED', 'delivered')]);
+  assert.equal(receipt.status, 'DELIVERED');
+  assert.equal(receipt.providerStatus, 'delivered');
 });
 test('late SENT event cannot downgrade DELIVERED or overwrite its provider status', async () => {
   const store = makeStore('DELIVERED');

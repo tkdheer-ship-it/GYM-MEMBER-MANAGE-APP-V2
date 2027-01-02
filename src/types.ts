@@ -60,6 +60,7 @@ export interface Member {
   whatsappConsentSource?: string | null;
   whatsappConsentWithdrawnAt?: string | null;
   whatsappConsentPhone?: string | null;
+  archivedAt?: string | null;
   paymentSummary?: MemberPaymentSummary | null;
 }
 
@@ -112,12 +113,14 @@ export interface Message {
   type: MessageType;
   status: MessageStatus;
   sent_at: string;
+  createdAt?: string;
   channel?: string | null;
   provider?: string | null;
   providerMessageId?: string | null;
   providerStatus?: string | null;
   deliveredAt?: string | null;
   isWebhookVerifiedDelivered?: boolean;
+  isWebhookVerifiedFailed?: boolean;
   member?: {
     id: string;
     name: string;

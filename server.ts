@@ -11,6 +11,7 @@ import jwt from 'jsonwebtoken';
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import path from 'path';
+import { createServer as createHttpServer } from 'http';
 import { PrismaClient, Prisma } from '@prisma/client';
 import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
@@ -21,12 +22,22 @@ import {
   parseMetaWhatsAppStatusWebhook,
 } from './server/services/messaging/metaWebhook';
 import { processMetaWhatsAppStatusEvents } from './server/services/messaging/metaWebhookProcessor';
-import { createMessagingService } from './server/services/messaging/messagingService';
+import { createManualWhatsAppTestHandler } from './server/services/messaging/manualTestSend';
+import { isWhatsAppLiveSendEnabled, isWhatsAppSharedProviderEnabled } from './server/services/messaging/liveSendGate';
+import { classifyMetaDeliveryEvidence } from './server/services/messaging/messageDeliveryEvidence';
+import { runMemberNotificationEvaluation } from './server/services/messaging/memberNotificationRunner';
+import { composeProductionAutomations } from './server/services/messaging/productionComposition';
+import { DatabaseJobCoordinator, prismaFencedJobLeaseStore, prismaJobRunHistoryStore, runAcrossGyms } from './server/services/jobs/jobCoordinator';
+import { advanceKeysetCursor, readKeysetPage } from './server/services/jobs/keysetPagination';
+import { automationJobHttpStatus } from './server/services/jobs/automationJobStatus';
+import { createWhatsAppReconciliationRouter } from './server/services/messaging/reconciliationRoutes';
+import { calendarDateInZone, expiryStage, expiryIntentKey, expiryIntentBlocks, resolveCurrentExpiryCycle, overdueDisposition, overdueHistoryWindow, recordOverdueReminder, messageCycleIdentity } from './server/services/messaging/notificationScheduling';
+import { BUSINESS_TIME_ZONE } from './src/utils/calendarDate';
 import { normalizeIndianContactPhone, normalizeIndianMobile } from './server/utils/phone';
 import { v2 as cloudinary } from 'cloudinary';
 
 import { validateDatabaseEnvironment } from './server/utils/dbSafetyGuard';
-import { dispatchPaymentReceipt } from './server/services/messaging/paymentReceiptService';
+import { dispatchPaymentReceipt, enqueuePaymentReceiptOutbox, recoverPaymentReceiptOutbox } from './server/services/messaging/paymentReceiptService';
 import {
   evaluateReactivationRemindersForGym,
   evaluateReactivationForAllEnabledGyms,
@@ -34,7 +45,10 @@ import {
   processReactivationForCycle
 } from './server/services/messaging/reactivationService';
 
-dotenv.config({ override: true });
+// Keep process-level deployment/development configuration authoritative.
+// The startup safety guard below still rejects a development process pointed
+// at the known production Neon endpoint.
+dotenv.config({ override: false });
 
 // ==========================================
 // PHASE A5.27E2: STARTUP DATABASE SAFETY GUARD
@@ -155,6 +169,10 @@ async function safelyDeleteCloudinaryAsset(publicIdOrUrl: string | null | undefi
 }
 
 const prisma = new PrismaClient();
+const productionAutomations = composeProductionAutomations(prisma);
+const databaseJobCoordinator = new DatabaseJobCoordinator(
+  prismaFencedJobLeaseStore(prisma), 120_000, 40_000, prismaJobRunHistoryStore(prisma),
+);
 const PORT = process.env.PORT_OVERRIDE
   ? parseInt(process.env.PORT_OVERRIDE, 10)
   : (process.env.NODE_ENV === 'production'
@@ -414,6 +432,16 @@ async function startServer() {
   // Public health endpoint
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
+  });
+
+  app.get('/health/ready', async (_req, res) => {
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      return res.status(200).json({ status: 'ready', database: 'ok' });
+    } catch {
+      console.error('[Readiness] Database connectivity check failed');
+      return res.status(503).json({ status: 'not_ready' });
+    }
   });
 
   // Rate Limiters
@@ -1394,12 +1422,12 @@ async function startServer() {
   app.get('/api/super-admin/analytics', authenticateToken, requireSuperAdmin, async (req, res) => {
     try {
       // Calculate latest 6 calendar months (oldest to newest)
-      const now = new Date();
+      const [businessYear, businessMonth] = calendarDateInZone(new Date(), BUSINESS_TIME_ZONE).split('-').map(Number);
       const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       const monthKeys: { month: string; label: string }[] = [];
 
       for (let i = 5; i >= 0; i--) {
-        const d = new Date(Date.UTC(now.getFullYear(), now.getMonth() - i, 1));
+        const d = new Date(Date.UTC(businessYear, businessMonth - 1 - i, 1));
         const year = d.getUTCFullYear();
         const monthNum = String(d.getUTCMonth() + 1).padStart(2, '0');
         const monthKey = `${year}-${monthNum}`;
@@ -1654,8 +1682,8 @@ function calculateEffectiveMemberStatus(expiryDateStr: string, currentStatus: st
   
   const expiry = new Date(expiryDateMatch[1] + 'T00:00:00Z');
   
-  const now = new Date();
-  const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  const [year, month, day] = calendarDateInZone(new Date(), BUSINESS_TIME_ZONE).split('-').map(Number);
+  const today = new Date(Date.UTC(year, month - 1, day));
   
   const diffDays = Math.round((expiry.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
   
@@ -1682,25 +1710,12 @@ function isValidCalendarDate(d: any): boolean {
   );
 }
 
-function getServerLocalTodayString(): string {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+function getBusinessTodayString(): string {
+  return calendarDateInZone(new Date(), 'Asia/Kolkata');
 }
 
 function getGymTimezoneTodayString(timezone: string = process.env.GYM_TIMEZONE || 'Asia/Kolkata'): string {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit'
-    }).format(new Date());
-  } catch {
-    return getServerLocalTodayString();
-  }
+  return calendarDateInZone(new Date(), timezone);
 }
 
 function addCalendarDays(dateStr: string, days: number): string {
@@ -1731,12 +1746,13 @@ app.get('/api/members', authenticateToken, async (req, res) => {
     try {
       if (!req.user.gymId) return res.status(403).json({ error: 'Not associated with a gym' });
       const members = await prisma.member.findMany({ 
-        where: { gymId: req.user.gymId },
+        where: { gymId: req.user.gymId, archivedAt: null },
         orderBy: { createdAt: 'desc' } 
       });
       
       const normalizedMembers = members.map(m => ({
         ...m,
+        name: m.name?.trim() || 'Unknown member',
         status: calculateEffectiveMemberStatus(m.expiry_date, m.status)
       }));
       
@@ -1745,6 +1761,24 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       res.status(500).json({ error: 'Failed to fetch members' });
     }
   });
+
+  app.get('/api/members/archived', authenticateToken, async (req, res) => {
+  try {
+    if (!req.user.gymId) return res.status(403).json({ error: 'Not associated with a gym' });
+    const members = await prisma.member.findMany({
+      where: { gymId: req.user.gymId, archivedAt: { not: null } },
+      orderBy: { archivedAt: 'desc' }
+    });
+    const normalizedMembers = members.map(m => ({
+      ...m,
+      status: calculateEffectiveMemberStatus(m.expiry_date, m.status)
+    }));
+    return res.json(normalizedMembers);
+  } catch (error) {
+    console.error('Error fetching archived members:', error);
+    return res.status(500).json({ error: 'Failed to fetch archived members' });
+  }
+});
 
   app.get('/api/members/:id', authenticateToken, async (req, res) => {
     try {
@@ -1948,8 +1982,8 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         }
         return res.status(statusCode).json({ error: errorMsg });
       };
-
-      if (!name || !phone || !plan || !start_date || !expiry_date) {
+      const normalizedName = typeof name === 'string' ? name.trim() : '';
+      if (!normalizedName || !phone || !plan || !start_date || !expiry_date) {
         return sendMemberCreateError(400, 'Missing required member fields');
       }
 
@@ -2080,7 +2114,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       const newMember = await prisma.$transaction(async (tx) => {
         const member = await tx.member.create({
           data: {
-            name,
+            name: normalizedName,
             phone,
             photo_url: typeof photo_url === 'string' && photo_url.trim() ? photo_url.trim() : '',
             plan,
@@ -2214,6 +2248,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
             }
           });
           initialPaymentId = createdInitialPayment.id;
+          await enqueuePaymentReceiptOutbox(tx, createdInitialPayment.id, req.user.gymId);
         }
 
         if (wantsConsent && initialConsentData.whatsappConsentStatus === 'CONSENTED') {
@@ -2242,8 +2277,8 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         dispatchPaymentReceipt({
           paymentId: newMember.initialPaymentId,
           gymId: req.user.gymId
-        }).catch((receiptErr) => {
-          console.error('[Payment Receipt Error in member creation]:', receiptErr);
+        }).catch(() => {
+          console.error('[Payment Receipt Error in member creation].');
         });
       }
 
@@ -2567,32 +2602,41 @@ app.get('/api/members', authenticateToken, async (req, res) => {
   app.delete('/api/members/:id', authenticateToken, async (req, res) => {
     try {
       if (!req.user.gymId) return res.status(403).json({ error: 'Not associated with a gym' });
-      
-      const existing = await prisma.member.findUnique({ 
-        where: { id: req.params.id },
-        include: {
-          _count: {
-            select: { payments: true, messages: true }
-          }
-        }
+      const existing = await prisma.member.findFirst({
+        where: { id: req.params.id, gymId: req.user.gymId }
       });
-      
-      if (!existing || existing.gymId !== req.user.gymId) {
-        return res.status(404).json({ error: 'Member not found' });
+      if (!existing) return res.status(404).json({ error: 'Member not found' });
+      if (existing.archivedAt) {
+        return res.json({ success: true, archived: true });
       }
-      
-      if (existing._count.payments > 0 || existing._count.messages > 0) {
-        return res.status(409).json({ error: 'Member cannot be deleted because payment or message history exists.' });
-      }
-      
-      await prisma.member.delete({ where: { id: req.params.id } });
-      if (existing.photo_url) {
-        await safelyDeleteCloudinaryAsset(existing.photo_url, req.user.gymId);
-      }
-      res.json({ success: true });
+      await prisma.member.update({
+        where: { id: existing.id },
+        data: { archivedAt: new Date() }
+      });
+      return res.json({ success: true, archived: true });
     } catch (error) {
-      console.error(error);
-      res.status(400).json({ error: 'Failed to delete member' });
+      console.error('Error archiving member:', error);
+      return res.status(500).json({ error: 'Failed to archive member' });
+    }
+  });
+  app.post('/api/members/:id/restore', authenticateToken, async (req, res) => {
+    try {
+      if (!req.user.gymId) return res.status(403).json({ error: 'Not associated with a gym' });
+      const existing = await prisma.member.findFirst({
+        where: { id: req.params.id, gymId: req.user.gymId }
+      });
+      if (!existing) return res.status(404).json({ error: 'Member not found' });
+      if (!existing.archivedAt) {
+        return res.json({ success: true, restored: true });
+      }
+      await prisma.member.update({
+        where: { id: existing.id },
+        data: { archivedAt: null }
+      });
+      return res.json({ success: true, restored: true });
+    } catch (error) {
+      console.error('Error restoring member:', error);
+      return res.status(500).json({ error: 'Failed to restore member' });
     }
   });
 
@@ -2698,8 +2742,13 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         }
 
         if (existingRenewalRequest.payloadHash === currentPayloadHash) {
+          const replayedPayload = JSON.parse(existingRenewalRequest.responseBody);
+          if (replayedPayload?.renewal?.paymentId) {
+            dispatchPaymentReceipt({ paymentId: replayedPayload.renewal.paymentId, gymId: req.user.gymId })
+              .catch(() => {});
+          }
           return res.status(existingRenewalRequest.responseStatus).json({
-            ...JSON.parse(existingRenewalRequest.responseBody),
+            ...replayedPayload,
             idempotency_replayed: true
           });
         } else {
@@ -3049,6 +3098,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
               cycleId: paymentTargetCycleId
             }
           });
+          await enqueuePaymentReceiptOutbox(tx, createdPayment.id, req.user.gymId);
         }
 
         const updatedMember = await tx.member.findUnique({
@@ -3096,8 +3146,8 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         dispatchPaymentReceipt({
           paymentId: result.renewal.paymentId,
           gymId: req.user.gymId
-        }).catch((receiptErr) => {
-          console.error('[Payment Receipt Error in renewal]:', receiptErr);
+        }).catch(() => {
+          console.error('[Payment Receipt Error in renewal].');
         });
       }
 
@@ -3193,6 +3243,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       
       const formatted = payments.map(p => ({
         ...p,
+        member: p.member ? { ...p.member, name: p.member.name?.trim() || 'Unknown member' } : null,
         member_id: p.memberId // Frontend mapping compatibility
       }));
       
@@ -3278,6 +3329,9 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         }
 
         if (matchesGym && matchesMember && matchesAmount && matchesMode && matchesDate && matchesStatus && matchesCycle) {
+          if (existingPayment.status === 'Completed') {
+            dispatchPaymentReceipt({ paymentId: existingPayment.id, gymId: req.user.gymId }).catch(() => {});
+          }
           return res.status(200).json({
             ...existingPayment,
             member_id: existingPayment.memberId,
@@ -3427,6 +3481,9 @@ app.get('/api/members', authenticateToken, async (req, res) => {
             cycleId: targetCycle ? targetCycle.id : null
           }
         });
+        if (payment.status === 'Completed') {
+          await enqueuePaymentReceiptOutbox(tx, payment.id, req.user.gymId);
+        }
 
         return payment;
       });
@@ -3435,8 +3492,8 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         dispatchPaymentReceipt({
           paymentId: newPayment.id,
           gymId: req.user.gymId
-        }).catch((receiptErr) => {
-          console.error('[Payment Receipt Error in record payment]:', receiptErr);
+        }).catch(() => {
+          console.error('[Payment Receipt Error in record payment].');
         });
       }
 
@@ -3485,6 +3542,9 @@ app.get('/api/members', authenticateToken, async (req, res) => {
             }
 
             if (matchesGym && matchesMember && matchesAmount && matchesMode && matchesDate && matchesStatus && matchesCycle) {
+              if (existingPayment.status === 'Completed') {
+                dispatchPaymentReceipt({ paymentId: existingPayment.id, gymId: req.user.gymId }).catch(() => {});
+              }
               return res.status(200).json({
                 ...existingPayment,
                 member_id: existingPayment.memberId,
@@ -3531,7 +3591,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       const periodKey = allowedPeriods.includes(rawPeriod) ? rawPeriod : 'this-month';
 
       const pad = (n: number) => String(n).padStart(2, '0');
-      const fmt = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const fmt = (d: Date) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
       const toISODate = (d: any): string => {
         if (!d) return '';
         if (typeof d === 'string') return d.slice(0, 10);
@@ -3540,10 +3600,10 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       };
       const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-      const now = new Date();
-      const year = now.getFullYear();
-      const month = now.getMonth(); // 0-indexed
-      const todayISO = fmt(now);
+      const todayISO = calendarDateInZone(new Date(), BUSINESS_TIME_ZONE);
+      const [year, monthNumber] = todayISO.split('-').map(Number);
+      const month = monthNumber - 1; // 0-indexed business-calendar month
+      const todayCalendar = new Date(Date.UTC(year, month, Number(todayISO.slice(8, 10))));
 
       let startDate: string;
       let endDate: string;
@@ -3553,40 +3613,40 @@ app.get('/api/members', authenticateToken, async (req, res) => {
 
       if (periodKey === 'last-month') {
         label = 'LAST MONTH';
-        const start = new Date(year, month - 1, 1);
-        const end = new Date(year, month, 0);
-        const prevStart = new Date(year, month - 2, 1);
-        const prevEnd = new Date(year, month - 1, 0);
+        const start = new Date(Date.UTC(year, month - 1, 1));
+        const end = new Date(Date.UTC(year, month, 0));
+        const prevStart = new Date(Date.UTC(year, month - 2, 1));
+        const prevEnd = new Date(Date.UTC(year, month - 1, 0));
         startDate = fmt(start);
         endDate = fmt(end);
         previousStartDate = fmt(prevStart);
         previousEndDate = fmt(prevEnd);
       } else if (periodKey === '3-months') {
         label = 'LAST 3 MONTHS';
-        const start = new Date(year, month - 2, 1);
-        const end = new Date(year, month + 1, 0);
-        const prevStart = new Date(year, month - 5, 1);
-        const prevEnd = new Date(year, month - 2, 0);
+        const start = new Date(Date.UTC(year, month - 2, 1));
+        const end = new Date(Date.UTC(year, month + 1, 0));
+        const prevStart = new Date(Date.UTC(year, month - 5, 1));
+        const prevEnd = new Date(Date.UTC(year, month - 2, 0));
         startDate = fmt(start);
         endDate = fmt(end);
         previousStartDate = fmt(prevStart);
         previousEndDate = fmt(prevEnd);
       } else if (periodKey === '6-months') {
         label = 'LAST 6 MONTHS';
-        const start = new Date(year, month - 5, 1);
-        const end = new Date(year, month + 1, 0);
-        const prevStart = new Date(year, month - 11, 1);
-        const prevEnd = new Date(year, month - 5, 0);
+        const start = new Date(Date.UTC(year, month - 5, 1));
+        const end = new Date(Date.UTC(year, month + 1, 0));
+        const prevStart = new Date(Date.UTC(year, month - 11, 1));
+        const prevEnd = new Date(Date.UTC(year, month - 5, 0));
         startDate = fmt(start);
         endDate = fmt(end);
         previousStartDate = fmt(prevStart);
         previousEndDate = fmt(prevEnd);
       } else if (periodKey === '1-year') {
         label = 'LAST 1 YEAR';
-        const start = new Date(year, month - 11, 1);
-        const end = new Date(year, month + 1, 0);
-        const prevStart = new Date(year, month - 23, 1);
-        const prevEnd = new Date(year, month - 11, 0);
+        const start = new Date(Date.UTC(year, month - 11, 1));
+        const end = new Date(Date.UTC(year, month + 1, 0));
+        const prevStart = new Date(Date.UTC(year, month - 23, 1));
+        const prevEnd = new Date(Date.UTC(year, month - 11, 0));
         startDate = fmt(start);
         endDate = fmt(end);
         previousStartDate = fmt(prevStart);
@@ -3594,10 +3654,10 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       } else {
         // Default: this-month
         label = 'THIS MONTH';
-        const start = new Date(year, month, 1);
-        const end = new Date(year, month + 1, 0);
-        const prevStart = new Date(year, month - 1, 1);
-        const prevEnd = new Date(year, month, 0);
+        const start = new Date(Date.UTC(year, month, 1));
+        const end = new Date(Date.UTC(year, month + 1, 0));
+        const prevStart = new Date(Date.UTC(year, month - 1, 1));
+        const prevEnd = new Date(Date.UTC(year, month, 0));
         startDate = fmt(start);
         endDate = fmt(end);
         previousStartDate = fmt(prevStart);
@@ -3877,25 +3937,25 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         let prevEnd: Date;
 
         if (periodKey === 'last-month') {
-          curStart = new Date(year, month - 1, 1);
-          curEnd = new Date(year, month, 0);
-          prevStart = new Date(year, month - 2, 1);
-          prevEnd = new Date(year, month - 1, 0);
+          curStart = new Date(Date.UTC(year, month - 1, 1));
+          curEnd = new Date(Date.UTC(year, month, 0));
+          prevStart = new Date(Date.UTC(year, month - 2, 1));
+          prevEnd = new Date(Date.UTC(year, month - 1, 0));
         } else {
-          curStart = new Date(year, month, 1);
-          curEnd = new Date(year, month + 1, 0);
-          prevStart = new Date(year, month - 1, 1);
-          prevEnd = new Date(year, month, 0);
+          curStart = new Date(Date.UTC(year, month, 1));
+          curEnd = new Date(Date.UTC(year, month + 1, 0));
+          prevStart = new Date(Date.UTC(year, month - 1, 1));
+          prevEnd = new Date(Date.UTC(year, month, 0));
         }
 
-        const daysInCur = curEnd.getDate();
-        const daysInPrev = prevEnd.getDate();
+        const daysInCur = curEnd.getUTCDate();
+        const daysInPrev = prevEnd.getUTCDate();
 
         for (let d = 1; d <= daysInCur; d++) {
           const dStr = pad(d);
-          const curDateStr = `${curStart.getFullYear()}-${pad(curStart.getMonth() + 1)}-${dStr}`;
-          const label = `${dStr} ${monthNames[curStart.getMonth()]}`;
-          const prevDateStr = d <= daysInPrev ? `${prevStart.getFullYear()}-${pad(prevStart.getMonth() + 1)}-${dStr}` : null;
+          const curDateStr = `${curStart.getUTCFullYear()}-${pad(curStart.getUTCMonth() + 1)}-${dStr}`;
+          const label = `${dStr} ${monthNames[curStart.getUTCMonth()]}`;
+          const prevDateStr = d <= daysInPrev ? `${prevStart.getUTCFullYear()}-${pad(prevStart.getUTCMonth() + 1)}-${dStr}` : null;
 
           const curRev = paymentAmountByDate.get(curDateStr) || 0;
           const prevRev = prevDateStr ? (paymentAmountByDate.get(prevDateStr) || 0) : 0;
@@ -3933,10 +3993,10 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         const getMonthsList = (sYear: number, sMonth: number, count: number) => {
           const list: Array<{ key: string; label: string; lastDate: string }> = [];
           for (let i = 0; i < count; i++) {
-            const d = new Date(sYear, sMonth + i, 1);
-            const y = d.getFullYear();
-            const m = d.getMonth();
-            const lastDay = new Date(y, m + 1, 0).getDate();
+            const d = new Date(Date.UTC(sYear, sMonth + i, 1));
+            const y = d.getUTCFullYear();
+            const m = d.getUTCMonth();
+            const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
             list.push({
               key: `${y}-${pad(m + 1)}`,
               label: `${monthNames[m]} ${y}`,
@@ -4097,7 +4157,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       }
 
       // 2. Upcoming renewals in the next 7 days
-      const next7DaysDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7);
+      const next7DaysDate = new Date(Date.UTC(year, month, todayCalendar.getUTCDate() + 7));
       const next7DaysISO = fmt(next7DaysDate);
       const expiringSoonMembers = members.filter((m) => {
         if (!m.expiry_date) return false;
@@ -4250,11 +4310,14 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       const formatted = messages.map(m => {
         // Genuine Meta delivery webhook verified DELIVERED:
         // Must be provider 'meta', have providerMessageId, have deliveredAt timestamp, and status DELIVERED
-        const isWebhookVerifiedDelivered = 
-          m.provider === 'meta' && 
-          Boolean(m.providerMessageId) && 
-          Boolean(m.deliveredAt) && 
-          m.status.toUpperCase() === 'DELIVERED';
+        const { isWebhookVerifiedDelivered, isWebhookVerifiedFailed } =
+          classifyMetaDeliveryEvidence({
+            provider: m.provider,
+            providerMessageId: m.providerMessageId,
+            status: m.status,
+            providerStatus: m.providerStatus,
+            deliveredAt: m.deliveredAt,
+          });
 
         let truthfulStatus = m.status;
         if (!isWebhookVerifiedDelivered && (m.status === 'Delivered' || m.status === 'Recorded' || m.status === 'Recorded / Not Sent')) {
@@ -4263,8 +4326,10 @@ app.get('/api/members', authenticateToken, async (req, res) => {
 
         return {
           ...m,
+          member: m.member ? { ...m.member, name: m.member.name?.trim() || 'Unknown member' } : null,
           status: truthfulStatus,
           isWebhookVerifiedDelivered,
+          isWebhookVerifiedFailed,
           member_id: m.memberId
         };
       });
@@ -4315,7 +4380,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         // RULE C: Upcoming expiry reminder
         classifiedType = 'Expiry Reminder';
       } else if (member.expiry_date) {
-        const today = getServerLocalTodayString();
+        const today = getBusinessTodayString();
         const exp = member.expiry_date.slice(0, 10);
         const diffMs = new Date(exp).getTime() - new Date(today).getTime();
         const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
@@ -4385,68 +4450,14 @@ app.get('/api/members', authenticateToken, async (req, res) => {
   // Controlled single-member WhatsApp test send status check (Phase AS3 / Demo UI)
   app.get('/api/messages/test-whatsapp', authenticateToken, (req, res) => {
     res.json({
-      enabled: process.env.ENABLE_WHATSAPP_TEST_SEND === 'true'
+      enabled: isWhatsAppLiveSendEnabled()
     });
   });
 
   // Controlled single-member WhatsApp test send (Phase AS3)
   app.post('/api/messages/test-whatsapp', authenticateToken, async (req, res) => {
     try {
-      if (process.env.ENABLE_WHATSAPP_TEST_SEND !== 'true') {
-        return res.status(403).json({ error: 'WhatsApp test sending is disabled' });
-      }
-
-      if (!req.user?.gymId) {
-        return res.status(403).json({ error: 'Not associated with a gym' });
-      }
-
-      const { memberId, templateName, languageCode, bodyParameters } = req.body;
-
-      if (
-        !memberId ||
-        typeof memberId !== 'string' ||
-        !memberId.trim() ||
-        !templateName ||
-        typeof templateName !== 'string' ||
-        !templateName.trim() ||
-        !languageCode ||
-        typeof languageCode !== 'string' ||
-        !languageCode.trim() ||
-        !Array.isArray(bodyParameters) ||
-        !bodyParameters.every((p) => typeof p === 'string')
-      ) {
-        return res.status(400).json({ error: 'Invalid input parameters' });
-      }
-
-      const messagingService = createMessagingService(prisma);
-      const result = await messagingService.sendMemberTemplate({
-        gymId: req.user.gymId,
-        memberId: memberId.trim(),
-        type: 'WhatsApp Test',
-        templateName: templateName.trim(),
-        languageCode: languageCode.trim(),
-        bodyParameters,
-      });
-
-      if (result.ok) {
-        return res.json({
-          ok: true,
-          messageId: result.messageId,
-          status: 'SENT',
-        });
-      }
-
-      const failureReason =
-        'failureReason' in result
-          ? result.failureReason
-          : 'Failed to send WhatsApp message';
-
-      return res.json({
-        ok: false,
-        messageId: 'messageId' in result ? result.messageId : undefined,
-        status: 'FAILED',
-        failureReason,
-      });
+      return await createManualWhatsAppTestHandler(prisma)(req, res);
     } catch (error) {
       console.error('Error in test-whatsapp endpoint:', error);
       return res.status(500).json({ error: 'Internal server error' });
@@ -4794,6 +4805,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
       const candidateMembers = await prisma.member.findMany({
         where: {
           gymId,
+          archivedAt: null,
           status: { notIn: ['Suspended', 'Cancelled', 'Inactive'] }
         },
         select: {
@@ -4860,7 +4872,7 @@ app.get('/api/members', authenticateToken, async (req, res) => {
         const parameters = [member.name, gymName, planName, formattedDate];
         const previewText = `Dear ${member.name},
 
-Your membership at ${gymName} will expire in 7 days.
+Your membership at ${gymName} will expire on ${formattedDate}.
 
 Membership Plan: ${planName}
 Expiry Date: ${formattedDate}
@@ -4941,7 +4953,7 @@ Thank you for being part of our gym!`;
 
         const previewText = `Hello ${member.name},
 
-Your membership at ${gymName} expires in just 3 days.
+Your membership at ${gymName} expires on ${formattedDate}.
 
 Your Membership Details:
 Plan: ${planName}
@@ -5179,32 +5191,14 @@ Thank you for your cooperation!`;
         };
       };
 
-      // 11. Exclude members already renewed or not matching exact target dates
-      // - 7-day: exactly +7 days out
-      // - 3-day: exactly +3 days out
-      // - Expired: exactly yesterday (-1 day out)
-      // Members who renewed have had their expiry_date updated into future cycles.
-      // Members with status Suspended, Cancelled, or Inactive are already filtered out.
-      const members7Day = candidateMembers
-        .filter(m => {
-          const exp = m.expiry_date ? m.expiry_date.slice(0, 10) : '';
-          return exp === targetDate7Days;
-        })
-        .map(m => build7DayMemberPreview(m, targetDate7Days));
-
-      const members3Day = candidateMembers
-        .filter(m => {
-          const exp = m.expiry_date ? m.expiry_date.slice(0, 10) : '';
-          return exp === targetDate3Days;
-        })
-        .map(m => build3DayMemberPreview(m, targetDate3Days));
-
-      const membersExpired = candidateMembers
-        .filter(m => {
-          const exp = m.expiry_date ? m.expiry_date.slice(0, 10) : '';
-          return exp === targetDateExpired;
-        })
-        .map(m => buildExpiredMemberPreview(m, targetDateExpired));
+      // Stages are mutually exclusive calendar windows.
+      const stageFor = (expiry: string) => expiryStage((expiry || '').slice(0, 10), today);
+      const members7Day = candidateMembers.filter(m => stageFor(m.expiry_date) === '7-day')
+        .map(m => build7DayMemberPreview(m, m.expiry_date.slice(0, 10)));
+      const members3Day = candidateMembers.filter(m => stageFor(m.expiry_date) === '3-day')
+        .map(m => build3DayMemberPreview(m, m.expiry_date.slice(0, 10)));
+      const membersExpired = candidateMembers.filter(m => stageFor(m.expiry_date) === 'expired')
+        .map(m => buildExpiredMemberPreview(m, m.expiry_date.slice(0, 10)));
 
       const membersPendingDues = candidateMembersWithDues.map(m => buildPendingDuesMemberPreview(m));
 
@@ -5327,9 +5321,10 @@ Thank you for your cooperation!`;
         return res.status(403).json({ error: 'Access denied. Gym account required.' });
       }
       const result = await evaluateReactivationRemindersForGym(req.user.gymId, { prisma });
-      res.json(result);
-    } catch (error: any) {
-      console.error('Error evaluating reactivation reminders:', error);
+      const incomplete = result.failedCycles > 0 || result.unresolvedCycles > 0 || result.candidatesLimited;
+      return res.status(automationJobHttpStatus({ incomplete })).json(result);
+    } catch {
+      console.error('Error evaluating reactivation reminders.');
       res.status(500).json({ error: 'Failed to evaluate reactivation reminders' });
     }
   });
@@ -5343,10 +5338,17 @@ Thank you for your cooperation!`;
     }
 
     try {
-      const summary = await evaluateReactivationForAllEnabledGyms({ prisma });
-      return res.status(200).json(summary);
+      const job = await databaseJobCoordinator.run('reactivation', () =>
+        evaluateReactivationForAllEnabledGyms({ prisma }),
+      value => value.gymsFailed > 0 || value.totalFailedCycles > 0 || value.totalUnresolvedCycles > 0 ||
+        value.gymsLimited || value.candidateLimitedGyms > 0);
+      if (!job.acquired) return res.status(409).json({ error: 'Reactivation job is already running' });
+      const incomplete = job.leaseLost || job.value.gymsFailed > 0 || job.value.totalFailedCycles > 0 ||
+        job.value.totalUnresolvedCycles > 0 ||
+        job.value.gymsLimited || job.value.candidateLimitedGyms > 0;
+      return res.status(automationJobHttpStatus({ incomplete })).json(job.value);
     } catch (error: any) {
-      console.error('[Internal Reactivation Job Error]:', error);
+      console.error('[Internal Reactivation Job Error].');
       return res.status(500).json({ error: 'Internal automation job failed' });
     }
   });
@@ -5355,6 +5357,117 @@ Thank you for your cooperation!`;
   app.get('/api/internal/jobs/reactivation', (_req, res) => {
     return res.status(405).json({ error: 'Method Not Allowed. Use POST with Bearer token.' });
   });
+
+  // Authenticated daily dispatcher for expiry and pending dues notifications.
+  // The existing workflow is intentionally not changed; production scheduling
+  // requires a separately reviewed deployment/configuration step.
+  app.post('/api/internal/jobs/member-notifications', async (req, res) => {
+    const authResult = validateInternalCronAuth(req.headers.authorization);
+    if (!authResult.authorized) {
+      return res.status(authResult.status).json({ error: authResult.error });
+    }
+    if (!isWhatsAppLiveSendEnabled() || !isWhatsAppSharedProviderEnabled()) {
+      return res.status(503).json({ error: 'WhatsApp sending is disabled' });
+    }
+    try {
+      const gymCursor = 'member-notifications:gyms';
+      const gymPage = await readKeysetPage(prisma, gymCursor, 50,
+        (after, take) => prisma.gym.findMany({
+          where: {
+            status: 'active',
+            reminderConfigs: { some: { type: { in: ['7-day', '3-day', 'expired', 'pending-dues'] }, is_active: true } },
+            ...(after ? { id: { gt: after } } : {}),
+          },
+          select: { id: true }, orderBy: { id: 'asc' }, take,
+        }));
+      const gymIds = gymPage.items.map(gym => gym.id);
+      const job = await databaseJobCoordinator.run('member-notifications', async () => {
+        const aggregate = await runAcrossGyms(gymIds, gymId => productionAutomations.runMemberNotifications(
+          gymId, new Date(), 'Asia/Kolkata'
+        ).finally(() => advanceKeysetCursor(prisma, gymCursor, gymId)));
+        return {
+          gymsChecked: aggregate.results.length,
+          failedGyms: aggregate.failedGyms,
+          gymsLimited: gymPage.hasMore || aggregate.truncated,
+          candidatesLimitedGyms: aggregate.results.filter(result => result.value?.candidatesLimited).length,
+          results: aggregate.results.map(result => result.failed
+            ? { gymId: result.gymId, failed: true }
+            : { gymId: result.gymId, failed: false, counts: result.value }),
+        };
+      }, value => value.failedGyms > 0 || value.gymsLimited || value.candidatesLimitedGyms > 0 ||
+        value.results.some(result => {
+          if (result.failed || !result.counts) return result.failed;
+          const counts = result.counts as Record<string, { failed: number; unresolved: number }>;
+          return Object.values(counts).some(count => count.failed > 0 || count.unresolved > 0);
+        }));
+      if (!job.acquired) return res.status(409).json({ error: 'Member notification job is already running' });
+      const unresolved = job.value.results.some(result => {
+        if (result.failed || typeof result.counts !== 'object' || !result.counts) return false;
+        const counts = result.counts as Record<string, { failed: number; unresolved: number }>;
+        return Object.values(counts).some(count => count.failed > 0 || count.unresolved > 0);
+      });
+      const incomplete = job.leaseLost || job.value.failedGyms > 0 || unresolved || job.value.gymsLimited || job.value.candidatesLimitedGyms > 0;
+      return res.status(automationJobHttpStatus({ incomplete })).json(job.value);
+    } catch (error) {
+      console.error('[Internal Member Notification Job Error].');
+      return res.status(500).json({ error: 'Internal automation job failed' });
+    }
+  });
+
+  app.get('/api/internal/jobs/member-notifications', (_req, res) => {
+    return res.status(405).json({ error: 'Method Not Allowed. Use POST with Bearer token.' });
+  });
+
+  // Durable payment receipt recovery endpoint. It is not added to a workflow by this change.
+  app.post('/api/internal/jobs/payment-receipts', async (req, res) => {
+    const authResult = validateInternalCronAuth(req.headers.authorization);
+    if (!authResult.authorized) return res.status(authResult.status).json({ error: authResult.error });
+    if (!isWhatsAppLiveSendEnabled() || !isWhatsAppSharedProviderEnabled()) {
+      return res.status(503).json({ error: 'WhatsApp sending or provider configuration is disabled' });
+    }
+    try {
+      const job = await databaseJobCoordinator.run('payment-receipts', () =>
+        productionAutomations.recoverPaymentReceipts(50),
+      value => value.failed > 0 || value.unresolved > 0 || value.backfillLimited);
+      if (!job.acquired) return res.status(409).json({ error: 'Payment receipt recovery is already running' });
+      return res.status(automationJobHttpStatus({ incomplete: job.leaseLost || job.value.failed > 0 || job.value.unresolved > 0 || job.value.backfillLimited }))
+        .json(job.value);
+    } catch {
+      return res.status(500).json({ error: 'Payment receipt recovery failed' });
+    }
+  });
+
+  app.get('/api/internal/jobs/status', async (req, res) => {
+    const authResult = validateInternalCronAuth(req.headers.authorization);
+    if (!authResult.authorized) return res.status(authResult.status).json({ error: authResult.error });
+    try {
+      const keys = ['reactivation', 'member-notifications', 'payment-receipts'];
+      const rows = await prisma.automationJobRun.findMany({
+        where: { jobKey: { in: keys } },
+        orderBy: { startedAt: 'desc' }, take: 100,
+        select: { jobKey: true, status: true, startedAt: true, finishedAt: true, failureReason: true },
+      });
+      const jobs = keys.map(jobKey => {
+        const history = rows.filter(row => row.jobKey === jobKey);
+        return {
+          jobKey,
+          lastRun: history[0] ? { status: history[0].status, startedAt: history[0].startedAt, finishedAt: history[0].finishedAt } : null,
+          lastSuccessAt: history.find(row => row.status === 'SUCCEEDED')?.finishedAt || null,
+          lastFailureAt: history.find(row => ['FAILED', 'PARTIAL'].includes(row.status))?.finishedAt || null,
+          lastFailureReason: history.find(row => ['FAILED', 'PARTIAL'].includes(row.status))?.failureReason || null,
+        };
+      });
+      return res.json({ jobs });
+    } catch {
+      return res.status(500).json({ error: 'Unable to load automation job history' });
+    }
+  });
+
+  app.get('/api/internal/jobs/payment-receipts', (_req, res) => {
+    return res.status(405).json({ error: 'Method Not Allowed. Use POST with Bearer token.' });
+  });
+
+  app.use('/api/automation', createWhatsAppReconciliationRouter(prisma, authenticateToken));
 
   // Helper: Mask phone numbers for dry-run evaluation outputs
   function maskPhoneNumber(phone?: string | null): string {
@@ -5435,6 +5548,7 @@ Thank you for your cooperation!`;
       const candidateMembers = await prisma.member.findMany({
         where: {
           gymId,
+          archivedAt: null,
           status: { notIn: ['Suspended', 'Cancelled', 'Inactive'] }
         },
         select: {
@@ -5475,10 +5589,34 @@ Thank you for your cooperation!`;
               providerStatus: true,
               sent_at: true,
               deliveredAt: true,
-              createdAt: true
+              createdAt: true,
+              reminderDispatches: { select: {
+                cycleId: true, memberId: true, gymId: true,
+                cycle: { select: { memberId: true, gymId: true } }
+              } }
             }
           })
         : [];
+
+      // Resolve the latest cycle for expiry intents. Never associate a renewed
+      // member with an older cycle merely because its expiry date matches.
+      const expiryCycles = candidateIds.length ? await prisma.membershipCycle.findMany({
+        where: { gymId, memberId: { in: candidateIds } },
+        select: { id: true, memberId: true, expiryDate: true, cycleNumber: true },
+        orderBy: { cycleNumber: 'desc' }
+      }) : [];
+      const latestCycleByMember = new Map<string, typeof expiryCycles[number]>();
+      for (const cycle of expiryCycles) {
+        if (!latestCycleByMember.has(cycle.memberId)) latestCycleByMember.set(cycle.memberId, cycle);
+      }
+      const expiryIntentKeys = expiryCycles.flatMap(cycle =>
+        (['7-day', '3-day', 'expired'] as const).map(stage => expiryIntentKey(stage, cycle.id)));
+      const expiryIntents = expiryIntentKeys.length ? await prisma.reminderDispatch.findMany({
+        where: { gymId, logicalIntentKey: { in: expiryIntentKeys } },
+        select: { logicalIntentKey: true, status: true, providerStatus: true,
+          providerMessageId: true, attemptCount: true, maxAttempts: true }
+      }) : [];
+      const expiryIntentByKey = new Map(expiryIntents.map(intent => [intent.logicalIntentKey, intent]));
 
       // 10. Completed Payments for Dues Calculation
       const candidateMembersWithDues = candidateMembers.filter(
@@ -5586,55 +5724,62 @@ Thank you for your cooperation!`;
           return isVerifiedMetaDispatch(msg);
         });
 
-        // 3. Separate sends into current membership cycle vs older membership cycles
+        // A linked cycle is authoritative. Dates alone cannot identify a renewal.
+        const cycle = latestCycleByMember.get(member.id);
+        const cycleId = cycle
+          ? resolveCurrentExpiryCycle([cycle], member.expiry_date || '')?.id ?? null : null;
+        const expiryType = reminderType === '7-day' || reminderType === '3-day' || reminderType === 'expired'
+          ? reminderType : null;
+        const intentKey = expiryType && cycleId ? expiryIntentKey(expiryType, cycleId) : null;
+        const intent = intentKey ? expiryIntentByKey.get(intentKey) : undefined;
         const currentCycleSends: typeof matches = [];
         const olderCycleSends: typeof matches = [];
-
+        const unknownCycleSends: typeof matches = [];
         for (const msg of matches) {
-          const rawDate = msg.sent_at || (msg.createdAt ? msg.createdAt.toISOString() : '');
-          const sendDate = rawDate.slice(0, 10);
-
-          if (cycleStartDate && sendDate < cycleStartDate) {
-            olderCycleSends.push(msg);
-          } else {
-            currentCycleSends.push(msg);
-          }
+          const linkedCycle = messageCycleIdentity(msg.reminderDispatches, member.id, gymId);
+          if (!linkedCycle || !cycleId) unknownCycleSends.push(msg);
+          else if (linkedCycle === cycleId) currentCycleSends.push(msg);
+          else olderCycleSends.push(msg);
         }
-
-        const isCurrentCycleDuplicate = currentCycleSends.length > 0;
-        const hasOlderCycleSend = olderCycleSends.length > 0;
-
-        const currentSendDates = currentCycleSends.map(m => m.sent_at ? m.sent_at.slice(0, 10) : 'Unknown').slice(0, 3);
-        const olderSendDates = olderCycleSends.map(m => m.sent_at ? m.sent_at.slice(0, 10) : 'Unknown').slice(0, 3);
-
-        let warning: string | null = null;
-        let cycleRiskNote: string | null = null;
-
-        if (isCurrentCycleDuplicate) {
-          warning = `Verified Meta dispatch already recorded on ${currentSendDates.join(', ')} for current cycle (${currentCycleSends.length} dispatch${currentCycleSends.length > 1 ? 'es' : ''})`;
-        } else if (hasOlderCycleSend) {
-          cycleRiskNote = `Verified Meta dispatch on ${olderSendDates.join(', ')} was in an older cycle (< ${cycleStartDate}). Older cycle does not block current cycle, but lack of unique cycle UUID in database creates duplicate risk for automated dispatch.`;
+        let unresolvedCurrentCycle = false;
+        let unknownUnresolved = false;
+        for (const msg of priorMessages) {
+          if (msg.memberId !== member.id ||
+              (msg.templateName !== templateName && msg.type !== reminderType)) continue;
+          const provider = (msg.providerStatus || '').toLowerCase();
+          if (provider === 'test_mode' ||
+              (msg.status.toUpperCase() !== 'QUEUED' && !['unknown', 'unknown_outcome'].includes(provider))) continue;
+          const linkedCycle = messageCycleIdentity(msg.reminderDispatches, member.id, gymId);
+          if (!linkedCycle || !cycleId) unknownUnresolved = true;
+          else if (linkedCycle === cycleId) unresolvedCurrentCycle = true;
         }
-
+        const requiresCycleReview = unknownCycleSends.length > 0 || unknownUnresolved;
+        const isCurrentCycleDuplicate = currentCycleSends.length > 0 ||
+          unresolvedCurrentCycle || Boolean(intent && expiryIntentBlocks(intent));
+        const dates = (rows: typeof matches) => rows.map(m => m.sent_at?.slice(0, 10) || 'Unknown').slice(0, 3);
+        const currentSendDates = dates(currentCycleSends);
+        const olderSendDates = dates(olderCycleSends);
+        const warning = requiresCycleReview ? 'Historical message cycle is unknown; review before sending'
+          : isCurrentCycleDuplicate ? 'Current cycle already sent or has an existing intent'
+          : null;
+        const cycleRiskNote = olderCycleSends.length
+          ? 'A linked send belongs to an older membership cycle' : null;
         return {
-          hasPriorSend: isCurrentCycleDuplicate,
-          isCurrentCycleDuplicate,
-          hasOlderCycleSend,
+          hasPriorSend: currentCycleSends.length > 0,
+          isCurrentCycleDuplicate, requiresCycleReview, cycleId, intentKey,
+          hasOlderCycleSend: olderCycleSends.length > 0,
           priorSendCount: currentCycleSends.length,
           olderCycleSendCount: olderCycleSends.length,
-          warning,
-          cycleRiskNote,
-          priorSendDates: currentSendDates,
-          olderSendDates,
-          cycleStartDate
+          unknownCycleSendCount: unknownCycleSends.length,
+          warning, cycleRiskNote, priorSendDates: currentSendDates,
+          olderSendDates, cycleStartDate
         };
       };
 
       // 11. Evaluate 7-Day Expiry Reminder Candidates
       const template7Day = 'gym_expiry_7_day_reminder';
       const qualifying7Day = candidateMembers.filter(m => {
-        const exp = m.expiry_date ? m.expiry_date.slice(0, 10) : '';
-        return exp === targetDate7Days;
+        return expiryStage((m.expiry_date || '').slice(0, 10), today) === '7-day';
       });
 
       const warnings7Day: string[] = [];
@@ -5669,14 +5814,16 @@ Thank you for your cooperation!`;
           blockReasons.push('Primary phone changed after consent; consent invalidated');
         }
 
-        const formattedDate = formatDisplayDate(targetDate7Days);
+        const formattedDate = formatDisplayDate(member.expiry_date.slice(0, 10));
         const planName = member.plan || 'Standard';
         const parameters = [member.name, gymName, planName, formattedDate];
 
         // Phase A4.5B Check 2: Cycle-aware duplicate audit
         const dupRisk = auditDuplicateRisk(member, template7Day, '7-day');
+        if (dupRisk.requiresCycleReview) blockReasons.push('Historical message cycle requires review');
+        if (!dupRisk.cycleId) blockReasons.push('Current membership cycle could not be resolved');
         if (dupRisk.isCurrentCycleDuplicate) {
-          blockReasons.push(`Possible duplicate: Earlier ${template7Day} already dispatched via Meta in current cycle`);
+          blockReasons.push(`Existing ${template7Day} send or unresolved intent blocks another dispatch`);
           duplicateWarnings7Day.push(`Member ${member.name} (${maskPhoneNumber(member.phone)}): ${dupRisk.warning}`);
         } else if (dupRisk.hasOlderCycleSend) {
           duplicateWarnings7Day.push(
@@ -5708,7 +5855,7 @@ Thank you for your cooperation!`;
           },
           duplicateRisk: dupRisk,
           details: {
-            expiryDate: targetDate7Days,
+            expiryDate: member.expiry_date.slice(0, 10),
             expiryDateFormatted: formattedDate
           }
         };
@@ -5717,8 +5864,7 @@ Thank you for your cooperation!`;
       // 12. Evaluate 3-Day Expiry Reminder Candidates
       const template3Day = 'gym_expiry_3_day_reminder';
       const qualifying3Day = candidateMembers.filter(m => {
-        const exp = m.expiry_date ? m.expiry_date.slice(0, 10) : '';
-        return exp === targetDate3Days;
+        return expiryStage((m.expiry_date || '').slice(0, 10), today) === '3-day';
       });
 
       const warnings3Day: string[] = [];
@@ -5770,13 +5916,15 @@ Thank you for your cooperation!`;
           blockReasons.push('Missing gym contact phone number in gym profile');
         }
 
-        const formattedDate = formatDisplayDate(targetDate3Days);
+        const formattedDate = formatDisplayDate(member.expiry_date.slice(0, 10));
         const parameters = [member.name, gymName, planName, formattedDate, renewalFee, gymContact];
 
         // Phase A4.5B Check 2: Cycle-aware duplicate audit
         const dupRisk = auditDuplicateRisk(member, template3Day, '3-day');
+        if (dupRisk.requiresCycleReview) blockReasons.push('Historical message cycle requires review');
+        if (!dupRisk.cycleId) blockReasons.push('Current membership cycle could not be resolved');
         if (dupRisk.isCurrentCycleDuplicate) {
-          blockReasons.push(`Possible duplicate: Earlier ${template3Day} already dispatched via Meta in current cycle`);
+          blockReasons.push(`Existing ${template3Day} send or unresolved intent blocks another dispatch`);
           duplicateWarnings3Day.push(`Member ${member.name} (${maskPhoneNumber(member.phone)}): ${dupRisk.warning}`);
         } else if (dupRisk.hasOlderCycleSend) {
           duplicateWarnings3Day.push(
@@ -5808,7 +5956,7 @@ Thank you for your cooperation!`;
           },
           duplicateRisk: dupRisk,
           details: {
-            expiryDate: targetDate3Days,
+            expiryDate: member.expiry_date.slice(0, 10),
             expiryDateFormatted: formattedDate,
             renewalFee: hasValidPrice ? planRecord.price : 'Data missing',
             gymContact
@@ -5819,8 +5967,7 @@ Thank you for your cooperation!`;
       // 13. Evaluate Expired Yesterday Candidates (strictly yesterday-only window)
       const templateExpired = 'gym_membership_expired_reminder';
       const qualifyingExpired = candidateMembers.filter(m => {
-        const exp = m.expiry_date ? m.expiry_date.slice(0, 10) : '';
-        return exp === targetDateExpired;
+        return expiryStage((m.expiry_date || '').slice(0, 10), today) === 'expired';
       });
 
       const warningsExpired: string[] = [];
@@ -5865,13 +6012,15 @@ Thank you for your cooperation!`;
           blockReasons.push(`Missing renewal fee for plan '${planName}'`);
         }
 
-        const formattedDate = formatDisplayDate(targetDateExpired);
+        const formattedDate = formatDisplayDate(member.expiry_date.slice(0, 10));
         const parameters = [member.name, gymName, planName, formattedDate, renewalFee];
 
         // Phase A4.5B Check 2: Cycle-aware duplicate audit
         const dupRisk = auditDuplicateRisk(member, templateExpired, 'expired');
+        if (dupRisk.requiresCycleReview) blockReasons.push('Historical message cycle requires review');
+        if (!dupRisk.cycleId) blockReasons.push('Current membership cycle could not be resolved');
         if (dupRisk.isCurrentCycleDuplicate) {
-          blockReasons.push(`Possible duplicate: Earlier ${templateExpired} already dispatched via Meta in current cycle`);
+          blockReasons.push(`Existing ${templateExpired} send or unresolved intent blocks another dispatch`);
           duplicateWarningsExpired.push(`Member ${member.name} (${maskPhoneNumber(member.phone)}): ${dupRisk.warning}`);
         } else if (dupRisk.hasOlderCycleSend) {
           duplicateWarningsExpired.push(
@@ -5903,7 +6052,7 @@ Thank you for your cooperation!`;
           },
           duplicateRisk: dupRisk,
           details: {
-            expiryDate: targetDateExpired,
+            expiryDate: member.expiry_date.slice(0, 10),
             expiryDateFormatted: formattedDate,
             renewalFee: hasValidPrice ? planRecord.price : 'Data missing'
           }
@@ -5976,6 +6125,7 @@ Thank you for your cooperation!`;
 
         // Phase A4.5B Check 2: Cycle-aware duplicate audit
         const dupRisk = auditDuplicateRisk(member, templatePendingDues, 'pending-dues');
+        if (dupRisk.requiresCycleReview) blockReasons.push('Historical message cycle requires review');
         if (dupRisk.isCurrentCycleDuplicate) {
           blockReasons.push(`Possible duplicate: Earlier ${templatePendingDues} already dispatched via Meta in current cycle`);
           duplicateWarningsPendingDues.push(`Member ${member.name} (${maskPhoneNumber(member.phone)}): ${dupRisk.warning}`);
@@ -6060,9 +6210,9 @@ Thank you for your cooperation!`;
         productionDispatchBlocked: true,
         productionBlockers: [
           'PER_GYM_META_CREDENTIALS_MISSING: Gym-specific Meta WhatsApp credentials and registered phone numbers are not configured for production delivery.',
-          'BACKGROUND_SCHEDULER_DISABLED: Background automated cron or polling workers are disabled. No automatic dispatch is scheduled.',
-          'LACKS_STABLE_CYCLE_IDENTITY: The database schema currently lacks a unique subscription cycle/invoice UUID on Member and Message models. Without a stable cycle ID, idempotent deduplication cannot be guaranteed by compound index alone.',
-          'GLOBAL_TEST_SEND_SAFEGUARD: ENABLE_WHATSAPP_TEST_SEND is set to false in the environment.'
+          'EXPIRY_AND_DUES_SCHEDULING_MISSING: The current scheduled workflow does not run expiry or pending-dues jobs.',
+          ...(!isWhatsAppLiveSendEnabled() ? ['GLOBAL_LIVE_SEND_SAFEGUARD: WHATSAPP_LIVE_SEND_ENABLED is not explicitly enabled.'] : []),
+          ...(!isWhatsAppSharedProviderEnabled() ? ['SHARED_PROVIDER_CLOSED: WHATSAPP_SHARED_PROVIDER_ENABLED is not explicitly enabled.'] : [])
         ],
         overallSummary: {
           totalQualifyingCandidates: totalQualifying,
@@ -6080,7 +6230,7 @@ Thank you for your cooperation!`;
               is_active: is7DayActive,
               label: is7DayActive ? 'Saved: Enabled' : 'Preference Disabled'
             },
-            targetCondition: `Membership expiry exactly +7 days out (${targetDate7Days})`,
+            targetCondition: `Membership expiry 4–7 calendar days ahead`,
             qualifyingCount: count7Qualifying,
             eligibleCount: count7Eligible,
             blockedCount: count7Blocked,
@@ -6097,7 +6247,7 @@ Thank you for your cooperation!`;
               is_active: is3DayActive,
               label: is3DayActive ? 'Saved: Enabled' : 'Preference Disabled'
             },
-            targetCondition: `Membership expiry exactly +3 days out (${targetDate3Days})`,
+            targetCondition: `Membership expiry 1–3 calendar days ahead`,
             qualifyingCount: count3Qualifying,
             eligibleCount: count3Eligible,
             blockedCount: count3Blocked,
@@ -6114,7 +6264,7 @@ Thank you for your cooperation!`;
               is_active: isExpiredActive,
               label: isExpiredActive ? 'Saved: Enabled' : 'Preference Disabled'
             },
-            targetCondition: `Membership expired exactly yesterday (-1 day out, ${targetDateExpired})`,
+            targetCondition: `Membership expired 1–3 calendar days ago`,
             qualifyingCount: countExpQualifying,
             eligibleCount: countExpEligible,
             blockedCount: countExpBlocked,
@@ -6169,11 +6319,12 @@ Thank you for your cooperation!`;
       const templateText = config?.template_text || 'Hi {{name}}, your payment of {{amount}} is overdue. Please pay to continue access.';
 
       // 2. Fetch candidate members for this gym with pending dues > 0
-      const today = getServerLocalTodayString();
+      const today = getBusinessTodayString();
 
       const candidateMembers = await prisma.member.findMany({
         where: {
           gymId,
+          archivedAt: null,
           pending_dues: { gt: 0 }
         },
         select: {
@@ -6205,44 +6356,44 @@ Thank you for your cooperation!`;
           overdueAmount: 0,
           eligibleToRemindCount: 0,
           recentlyRemindedCount: 0,
+          pendingReconciliationCount: 0, retryableFailureCount: 0, recordedNotSentCount: 0,
+          retryLimitReachedCount: 0, failureNeedsReviewCount: 0,
           templateText,
           members: []
         });
       }
 
-      // 4. Rolling 24-hour cooldown check for Overdue Reminder messages
-      const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      // Delivery cooldown and in-flight protection use the same policy as recording.
+      const now = new Date();
       const overdueMemberIds = overdueMembers.map(m => m.id);
-
       const recentMessages = await prisma.message.findMany({
         where: {
-          gymId,
-          type: 'Overdue Reminder',
-          createdAt: { gte: twentyFourHoursAgo },
-          memberId: { in: overdueMemberIds }
+          gymId, type: 'Overdue Reminder', memberId: { in: overdueMemberIds },
+          ...overdueHistoryWindow(now)
         },
-        select: {
-          memberId: true
-        }
+        select: { memberId: true, status: true, providerStatus: true, providerMessageId: true, sent_at: true,
+          deliveredAt: true, createdAt: true, retryCount: true }
       });
-
-      const recentlyRemindedSet = new Set(recentMessages.map(m => m.memberId));
-
       const memberResults = overdueMembers.map(m => {
-        const isRecentlyReminded = recentlyRemindedSet.has(m.id);
+        const policy = overdueDisposition(recentMessages.filter(r => r.memberId === m.id), now);
         return {
-          id: m.id,
-          name: m.name,
-          phone: m.phone,
-          pendingDues: m.pending_dues,
-          dueDate: m.due_date,
-          canRemind: !isRecentlyReminded,
-          reason: isRecentlyReminded ? 'Recently reminded' : null
+          id: m.id, name: m.name, phone: m.phone,
+          pendingDues: m.pending_dues, dueDate: m.due_date,
+          canRemind: policy.canRemind, reason: policy.reason,
+          canRecord: policy.canRecord, recordReason: policy.recordReason,
+          recentlySent: policy.recentlySent, pendingReconciliation: policy.pendingReconciliation,
+          retryableFailure: policy.retryableFailure, recordedNotSent: policy.recordedNotSent,
+          retryLimitReached: policy.retryLimitReached, failureNeedsReview: policy.failureNeedsReview
         };
       });
 
       const eligibleToRemindCount = memberResults.filter(m => m.canRemind).length;
-      const recentlyRemindedCount = memberResults.filter(m => !m.canRemind).length;
+      const recentlyRemindedCount = memberResults.filter(m => m.recentlySent).length;
+      const pendingReconciliationCount = memberResults.filter(m => m.pendingReconciliation).length;
+      const retryableFailureCount = memberResults.filter(m => m.retryableFailure).length;
+      const recordedNotSentCount = memberResults.filter(m => m.recordedNotSent).length;
+      const retryLimitReachedCount = memberResults.filter(m => m.retryLimitReached).length;
+      const failureNeedsReviewCount = memberResults.filter(m => m.failureNeedsReview).length;
 
       return res.json({
         configActive,
@@ -6250,6 +6401,8 @@ Thank you for your cooperation!`;
         overdueAmount,
         eligibleToRemindCount,
         recentlyRemindedCount,
+        pendingReconciliationCount, retryableFailureCount, recordedNotSentCount,
+        retryLimitReachedCount, failureNeedsReviewCount,
         templateText,
         members: memberResults
       });
@@ -6282,10 +6435,11 @@ Thank you for your cooperation!`;
       }
 
       // 2. Query eligible members server-side (ignore any client-provided recipient IDs)
-      const today = getServerLocalTodayString();
+      const today = getBusinessTodayString();
       const candidateMembers = await prisma.member.findMany({
         where: {
           gymId,
+          archivedAt: null,
           pending_dues: { gt: 0 }
         },
         select: {
@@ -6321,36 +6475,11 @@ Thank you for your cooperation!`;
       const results: Array<{ memberId: string; status: 'recorded' | 'skipped' | 'failed'; reason?: string }> = [];
 
       const now = new Date();
-      const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-
       // 3. Process each eligible member independently with serializable transaction
       for (const member of eligibleMembers) {
         try {
           const result = await prisma.$transaction(async (tx) => {
-            const recentMessage = await tx.message.findFirst({
-              where: {
-                gymId,
-                memberId: member.id,
-                type: 'Overdue Reminder',
-                createdAt: { gte: twentyFourHoursAgo }
-              }
-            });
-
-            if (recentMessage) {
-              return { status: 'skipped' as const, reason: 'Recently reminded' };
-            }
-
-            await tx.message.create({
-              data: {
-                type: 'Overdue Reminder',
-                status: 'Recorded / Not Sent',
-                sent_at: new Date().toISOString(),
-                memberId: member.id,
-                gymId
-              }
-            });
-
-            return { status: 'recorded' as const };
+            return recordOverdueReminder(tx, gymId, member.id, now);
           }, {
             isolationLevel: Prisma.TransactionIsolationLevel.Serializable
           });
@@ -6366,24 +6495,20 @@ Thank you for your cooperation!`;
         } catch (err: any) {
           // Handle concurrency / serialization conflict by checking if the record was created
           try {
-            const checkMessage = await prisma.message.findFirst({
-              where: {
-                gymId,
-                memberId: member.id,
-                type: 'Overdue Reminder',
-                createdAt: { gte: twentyFourHoursAgo }
-              }
+            const recentMessages = await prisma.message.findMany({
+              where: { gymId, memberId: member.id, type: 'Overdue Reminder', ...overdueHistoryWindow(now) }
             });
-            if (checkMessage) {
+            const policy = overdueDisposition(recentMessages, now);
+            if (!policy.canRecord) {
               skippedCount++;
-              results.push({ memberId: member.id, status: 'skipped', reason: 'Recently reminded' });
+              results.push({ memberId: member.id, status: 'skipped', reason: policy.recordReason! });
               continue;
             }
           } catch {
             // Ignore secondary error
           }
 
-          console.error(`Failed to process overdue reminder for member ${member.id}:`, err);
+          console.error('Failed to process an overdue reminder.');
           failedCount++;
           results.push({ memberId: member.id, status: 'failed', reason: 'Processing error' });
         }
@@ -6688,6 +6813,7 @@ Thank you for your cooperation!`;
 
       const normalized = members.map(m => ({
         ...m,
+        name: m.name?.trim() || 'Unknown member',
         status: calculateEffectiveMemberStatus(m.expiry_date, m.status)
       }));
 
@@ -6738,6 +6864,7 @@ Thank you for your cooperation!`;
 
       const formatted = payments.map(p => ({
         ...p,
+        member: p.member ? { ...p.member, name: p.member.name?.trim() || 'Unknown member' } : null,
         member_id: p.memberId
       }));
 
@@ -6779,7 +6906,7 @@ Thank you for your cooperation!`;
         orderBy: { pending_dues: 'desc' }
       });
 
-      const today = getServerLocalTodayString();
+      const today = getBusinessTodayString();
       const duesList = membersWithDues.map(m => {
         const isOverdue = Boolean(m.due_date && m.due_date.trim() !== '' && m.due_date < today);
         const dueStatus = isOverdue ? 'OVERDUE' : 'PENDING';
@@ -6820,6 +6947,9 @@ Thank you for your cooperation!`;
     res.status(404).json({ error: 'API route not found' });
   });
 
+  const server = createHttpServer(app);
+  let closeDevelopmentVite: (() => Promise<void>) | undefined;
+
   if (process.env.NODE_ENV === 'production') {
     // In production, esbuild compiles this to dist/server.cjs. 
     // The dist directory is where static files are.
@@ -6838,13 +6968,14 @@ Thank you for your cooperation!`;
     // In development, use Vite's middleware
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: process.env.DISABLE_HMR === 'true' ? false : { server } },
       appType: 'spa'
     });
+    closeDevelopmentVite = () => vite.close();
     app.use(vite.middlewares);
   }
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on port ${PORT}`);
   });
 
@@ -6866,6 +6997,9 @@ Thank you for your cooperation!`;
       process.exit(1);
     }, 10000);
 
+    if (closeDevelopmentVite) {
+      void closeDevelopmentVite().catch(() => console.error('Error closing development Vite server.'));
+    }
     server.close(async (err) => {
       if (err) {
         console.error('Error while closing server.');

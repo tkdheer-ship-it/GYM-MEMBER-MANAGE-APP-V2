@@ -4,6 +4,7 @@ import {
   MetaTemplatePayload,
   MetaProviderResult,
 } from './types';
+import { isWhatsAppLiveSendEnabled, isWhatsAppSharedProviderEnabled } from './liveSendGate';
 
 /**
  * Validates the template send input and constructs a Meta WhatsApp Cloud API template payload.
@@ -211,6 +212,24 @@ export function isMetaWhatsAppConfigured(): boolean {
 export async function sendWhatsAppTemplate(
   input: WhatsAppTemplateSendInput
 ): Promise<MetaProviderResult> {
+  if (!input?.gymId?.trim() || !isWhatsAppSharedProviderEnabled()) {
+    return {
+      ok: false,
+      provider: 'meta',
+      failureReason: 'No explicitly configured shared WhatsApp provider is available for this gym',
+      retryable: false,
+      outcome: 'rejected',
+    };
+  }
+  if (!isWhatsAppLiveSendEnabled()) {
+    return {
+      ok: false,
+      provider: 'meta',
+      failureReason: 'WhatsApp live sending is disabled',
+      retryable: false,
+    };
+  }
+
   // 1. Validate input
   const payload = buildMetaTemplatePayload(input);
   if (!payload) {
@@ -257,12 +276,12 @@ export async function sendWhatsAppTemplate(
     try {
       data = await res.json();
     } catch {
-      const retryable = res.status === 429 || (res.status >= 500 && res.status <= 599);
       return {
         ok: false,
         provider: 'meta',
         failureReason: `Meta API returned unparseable response (HTTP ${res.status})`,
-        retryable,
+        retryable: false,
+        outcome: res.status >= 400 && res.status < 500 ? 'rejected' : 'unknown',
       };
     }
 
@@ -282,18 +301,15 @@ export async function sendWhatsAppTemplate(
         provider: 'meta',
         failureReason: 'Meta response missing message ID',
         retryable: false,
+        outcome: 'unknown',
       };
     }
 
     // 5. Error status classification
-    // 400, 401, 403, 404, other 4xx -> retryable: false
-    // 429, 500-599 -> retryable: true
-    let retryable = false;
-    if (res.status === 429 || (res.status >= 500 && res.status <= 599)) {
-      retryable = true;
-    } else {
-      retryable = false;
-    }
+    // Explicit 4xx responses are known rejections. Server failures can be
+    // ambiguous because the provider may have accepted before failing.
+    const rejected = res.status >= 400 && res.status < 500;
+    const retryable = rejected && (res.status === 429);
 
     // Sanitize any potential message text to never leak tokens
     const rawError = data?.error?.message;
@@ -310,6 +326,7 @@ export async function sendWhatsAppTemplate(
       provider: 'meta',
       failureReason,
       retryable,
+      outcome: rejected ? 'rejected' : 'unknown',
     };
   } catch (err: any) {
     if (err?.name === 'AbortError') {
@@ -317,7 +334,8 @@ export async function sendWhatsAppTemplate(
         ok: false,
         provider: 'meta',
         failureReason: 'Meta request timed out',
-        retryable: true,
+        retryable: false,
+        outcome: 'unknown',
       };
     }
 
@@ -325,7 +343,8 @@ export async function sendWhatsAppTemplate(
       ok: false,
       provider: 'meta',
       failureReason: 'Meta network request failed',
-      retryable: true,
+      retryable: false,
+      outcome: 'unknown',
     };
   } finally {
     clearTimeout(timeoutId);

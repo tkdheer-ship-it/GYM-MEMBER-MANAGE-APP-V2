@@ -9,6 +9,7 @@ import { Download, Search, RefreshCw, FilterX } from 'lucide-react';
 import { Pagination } from '../components/Pagination';
 import { LoadMoreButton } from '../components/LoadMoreButton';
 import { useDeviceTier } from '../hooks/useDeviceTier';
+import { BUSINESS_TIME_ZONE, calendarDateInZone } from '../utils/calendarDate';
 
 type ReportTab = 'MEMBERS' | 'PAYMENTS' | 'DUES';
 
@@ -313,7 +314,7 @@ export const Reports: React.FC = () => {
 
   // Handle CSV Export
   const handleExportCsv = () => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = calendarDateInZone(new Date(), BUSINESS_TIME_ZONE);
 
     if (activeTab === 'MEMBERS') {
       const headers = ['Member Name', 'Phone', 'Plan', 'Status', 'Start Date', 'Expiry Date', 'Pending Due (INR)'];

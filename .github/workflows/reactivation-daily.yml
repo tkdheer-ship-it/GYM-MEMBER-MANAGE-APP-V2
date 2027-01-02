@@ -9,7 +9,18 @@ jobs:
   run-reactivation:
     name: Execute Daily Reactivation Job
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    concurrency:
+      group: gym-member-reactivation-job
+      cancel-in-progress: false
     steps:
+      - name: Check out workflow code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
       - name: Trigger Reactivation Endpoint
         env:
           INTERNAL_CRON_SECRET: ${{ secrets.INTERNAL_CRON_SECRET }}
@@ -18,18 +29,5 @@ jobs:
             echo "::error::INTERNAL_CRON_SECRET is not configured in repository secrets."
             exit 1
           fi
-
-          echo "Dispatching daily expired member follow-up job to Render V2..."
-
-          RESPONSE=$(curl --request POST \
-            --url "https://gym3.in/api/internal/jobs/reactivation" \
-            --header "Authorization: Bearer $INTERNAL_CRON_SECRET" \
-            --header "Content-Type: application/json" \
-            --fail \
-            --silent \
-            --show-error)
-
-          echo "Reactivation job executed successfully."
-          echo "Execution Summary:"
-          echo "$RESPONSE"
+          node scripts/reactivation-job-request.cjs
 

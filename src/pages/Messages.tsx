@@ -9,8 +9,12 @@ import { LoadMoreButton } from '../components/LoadMoreButton';
 import { Message, ReminderConfig } from '../types';
 import { formatCompactDate, formatDisplayDateTime } from '../utils/dateUtils';
 import { Info, ChevronDown, ChevronUp } from 'lucide-react';
+import { calculateMessageDeliveryStats } from '../utils/messageDeliveryStats';
+import { useAuth } from '../contexts/AuthContext';
+import { DispatchReconciliationPanel } from '../components/DispatchReconciliationPanel';
 
 export const Messages: React.FC = () => {
+  const { user } = useAuth();
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -124,14 +128,10 @@ export const Messages: React.FC = () => {
     fetchMessages();
   }, []);
 
-  // Delivery Stats calculation
-  const thisMonth = new Date().toISOString().slice(0, 7);
-  const monthMessages = messages.filter(m => m.sent_at.startsWith(thisMonth));
-  const delivered = monthMessages.filter(m => 
-    (m.status === 'Delivered' || m.status === 'DELIVERED') && 
-    (m.isWebhookVerifiedDelivered === true || (Boolean(m.deliveredAt) && m.provider === 'meta'))
-  ).length;
-  const failed = monthMessages.filter(m => m.status === 'Failed' || m.status === 'FAILED').length;
+  // Delivery Stats uses only webhook-confirmed provider outcomes for the
+  // gym's current business month. It intentionally excludes queued, test,
+  // operator-only, and locally accepted results.
+  const { delivered, failed } = calculateMessageDeliveryStats(messages);
 
   // Pagination / Load More state (20 initially, +20 on Load More across all viewports)
   const INITIAL_VISIBLE_COUNT = 20;
@@ -162,7 +162,9 @@ export const Messages: React.FC = () => {
       header: 'Date',
       render: (m) => (
         <span className="font-mono text-[11px] sm:text-xs text-forest whitespace-nowrap">
-          {formatDisplayDateTime(m.sent_at)}
+          {formatDisplayDateTime(
+            m.status.toUpperCase() === 'QUEUED' && m.createdAt ? m.createdAt : m.sent_at
+          )}
         </span>
       )
     },
@@ -415,7 +417,7 @@ export const Messages: React.FC = () => {
                 <span className="font-mono text-[10px] opacity-70 block">This Month</span>
               </div>
               <span className="font-mono text-[9px] border border-paper/20 px-1.5 py-0.5 uppercase opacity-80">
-                Webhook Verified
+                Provider Verified
               </span>
             </div>
 
@@ -436,11 +438,13 @@ export const Messages: React.FC = () => {
           </div>
 
           <div className="mt-4 pt-3 border-t border-paper/15 font-mono text-[9px] opacity-60">
-            Confirmed Meta Webhook events
+            Delivered and failed outcomes confirmed by provider webhooks
           </div>
         </div>
       </div>
 
+
+      <DispatchReconciliationPanel user={user} />
 
       {/* 3. Message Log Table */}
       <div className="space-y-3">

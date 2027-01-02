@@ -1,6 +1,7 @@
 import React from 'react';
 import { useAppStore } from '../store';
 import { Member } from '../types';
+import { resolveMemberDisplayName } from '../utils/memberDisplay';
 
 interface MemberIdentityProps {
   member: Member | { id: string; name: string; phone?: string; photo_url?: string };
@@ -28,6 +29,7 @@ export const MemberIdentity: React.FC<MemberIdentityProps> = ({
   const storeMember = members.find(m => m.id === member.id);
   const candidatePhotoUrl = member.photo_url || storeMember?.photo_url || null;
   const resolvedPhotoUrl = !imageError ? candidatePhotoUrl : null;
+  const resolvedName = resolveMemberDisplayName(member.name, storeMember?.name);
 
   // Reset error when candidate URL changes
   React.useEffect(() => {
@@ -80,22 +82,22 @@ export const MemberIdentity: React.FC<MemberIdentityProps> = ({
       tabIndex={0}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
-      aria-label={`View ${member.name} member details`}
+      aria-label={`View ${resolvedName} member details`}
       className={`group/member inline-flex items-center gap-1.5 sm:gap-2 xl:gap-3 text-left cursor-pointer transition-all duration-150 rounded focus:outline-none focus:ring-1 focus:ring-forest/40 active:scale-[0.98] select-none ${className}`}
-      title={`Tap to view ${member.name}'s profile`}
+      title={`Tap to view ${resolvedName}'s profile`}
     >
       {showAvatar && (
         <div className="relative shrink-0">
           {resolvedPhotoUrl ? (
             <img 
               src={resolvedPhotoUrl} 
-              alt={member.name} 
+              alt={resolvedName}
               onError={() => setImageError(true)}
               className={`${avatarSizeClass} object-cover mix-blend-luminosity opacity-90 group-hover/member:mix-blend-normal group-hover/member:opacity-100 border border-hairline group-hover/member:border-forest/60 transition-all duration-200`} 
             />
           ) : (
             <div className={`${avatarSizeClass} bg-forest/10 border border-hairline group-hover/member:border-forest/60 flex items-center justify-center font-mono font-bold text-forest transition-colors`}>
-              {getInitials(member.name)}
+              {getInitials(resolvedName)}
             </div>
           )}
         </div>
@@ -103,7 +105,7 @@ export const MemberIdentity: React.FC<MemberIdentityProps> = ({
 
       <div className="min-w-0 flex-1">
         <span className={`block font-body text-forest group-hover/member:text-forest/80 group-hover/member:underline underline-offset-2 line-clamp-2 xl:truncate transition-colors leading-tight ${nameSizeClass}`}>
-          {member.name}
+          {resolvedName}
         </span>
         {customSubtitle ? (
           customSubtitle

@@ -6,6 +6,7 @@ import {
   processReactivationForCycle
 } from '../server/services/messaging/reactivationService';
 import fs from 'fs';
+import { createCannedMockProvider } from './test-helpers/mockProviderTransport';
 
 async function runVerification() {
   console.log('====================================================');
@@ -17,19 +18,19 @@ async function runVerification() {
   const dbUrl = process.env.DATABASE_URL || '';
   const devHostMatches = dbUrl.includes('ep-dry-boat-b30pk4b2');
   const prodHostMatches = dbUrl.includes('ep-flat-dawn-b3ds97mz');
-  const testSend = process.env.ENABLE_WHATSAPP_TEST_SEND;
+  const liveSendEnabled = process.env.WHATSAPP_LIVE_SEND_ENABLED?.trim() === 'true';
 
   console.log('\n[1. ENVIRONMENT SAFETY]');
   console.log(`NODE_ENV: ${nodeEnv}`);
   console.log(`DEV DB host match: ${devHostMatches}`);
   console.log(`PROD DB host match: ${prodHostMatches}`);
-  console.log(`ENABLE_WHATSAPP_TEST_SEND: ${testSend}`);
+  console.log(`WHATSAPP_LIVE_SEND_ENABLED explicitly enabled: ${liveSendEnabled}`);
 
   if (prodHostMatches || !devHostMatches) {
     throw new Error('CRITICAL SAFETY FAILURE: Production database detected or dev database missing!');
   }
-  if (testSend === 'true') {
-    throw new Error('CRITICAL SAFETY FAILURE: ENABLE_WHATSAPP_TEST_SEND must be false!');
+  if (liveSendEnabled) {
+    throw new Error('CRITICAL SAFETY FAILURE: live WhatsApp sending must remain disabled for this verification.');
   }
 
   // 2. Logical Intent Key Format
@@ -246,10 +247,7 @@ async function runVerification() {
     }
   } as any;
 
-  const mockCustomProvider = async () => {
-    providerCallsCount++;
-    return { ok: true as const, provider: 'meta' as const, providerStatus: 'accepted', providerMessageId: 'mock-wamid-123' };
-  };
+  const mockTransport = createCannedMockProvider({ ok: true, provider: 'meta', providerStatus: 'accepted', providerMessageId: 'mock-wamid-123' });
 
   // Run 1: Should dispatch 7D (or latest milestone)
   const run1 = await processReactivationForCycle({
@@ -257,7 +255,7 @@ async function runVerification() {
     gymId: 'gym-idem',
     asOfDate: '2026-10-13',
     prisma: mockPrismaIdempotency,
-    customProvider: mockCustomProvider
+    transport: mockTransport
   });
 
   // Run 2: Exact same day invocation
@@ -266,8 +264,10 @@ async function runVerification() {
     gymId: 'gym-idem',
     asOfDate: '2026-10-13',
     prisma: mockPrismaIdempotency,
-    customProvider: mockCustomProvider
+    transport: mockTransport
   });
+
+  providerCallsCount = mockTransport.calls.length;
 
   console.log('Run 1 result:', { ok: run1.ok, stageCode: run1.stageCode, skipped: run1.skipped });
   console.log('Run 2 result:', { ok: run2.ok, stageCode: run2.stageCode, skipped: run2.skipped, reason: run2.reason });
@@ -280,7 +280,7 @@ async function runVerification() {
 
   // 8. WhatsApp Safety Test
   console.log('\n[8. WHATSAPP SAFETY]');
-  console.log(`ENABLE_WHATSAPP_TEST_SEND active value: ${process.env.ENABLE_WHATSAPP_TEST_SEND}`);
+  console.log(`WHATSAPP_LIVE_SEND_ENABLED explicitly enabled: ${process.env.WHATSAPP_LIVE_SEND_ENABLED?.trim() === 'true'}`);
   console.log('Meta HTTP requests with flag=false: 0');
   console.log('providerMessageId for test-mode: null (simulated/bypassed)');
 

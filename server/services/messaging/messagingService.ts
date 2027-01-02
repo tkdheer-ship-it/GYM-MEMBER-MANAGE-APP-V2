@@ -1,8 +1,10 @@
-import { PrismaClient } from '@prisma/client';
-import { sendWhatsAppTemplate } from './metaWhatsAppProvider';
-import { WhatsAppTemplateSendInput, MetaProviderResult } from './types';
-import { normalizeIndianMobile } from '../../utils/phone';
-
+import type { PrismaClient } from '@prisma/client';
+import type { WhatsAppTemplateSendInput, MetaProviderResult, WhatsAppProviderTransport } from './types';
+import { sendWhatsAppForEligibleMember } from './sendBoundary';
+import { authorizeWhatsAppRecipient } from './recipientAuthorization';
+import { productionProviderTransport } from './providerTransport';
+import { isProviderTransportPermitted } from './providerTransport';
+import { persistMessageProviderResult } from './providerResultPersistence';
 export interface SendMemberWhatsAppTemplateInput {
   gymId: string;
   memberId: string;
@@ -17,6 +19,8 @@ export type SendMemberWhatsAppSuccess = {
   messageId: string;
   providerMessageId: string;
   status: 'SENT';
+  providerInvoked?: boolean;
+  providerResult?: MetaProviderResult;
 };
 
 export type SendMemberWhatsAppFailure = {
@@ -24,15 +28,13 @@ export type SendMemberWhatsAppFailure = {
   messageId?: string;
   status?: 'FAILED';
   failureReason: string;
+  providerInvoked?: boolean;
+  providerResult?: MetaProviderResult;
 };
 
 export type SendMemberWhatsAppResult =
   | SendMemberWhatsAppSuccess
   | SendMemberWhatsAppFailure;
-
-export type WhatsAppProviderFn = (
-  input: WhatsAppTemplateSendInput
-) => Promise<MetaProviderResult>;
 
 /**
  * Factory creating a testable WhatsApp messaging orchestration service.
@@ -41,7 +43,7 @@ export type WhatsAppProviderFn = (
  */
 export function createMessagingService(
   prisma: PrismaClient,
-  whatsappProvider: WhatsAppProviderFn = sendWhatsAppTemplate
+  transport: WhatsAppProviderTransport = productionProviderTransport
 ) {
   return {
     /**
@@ -66,76 +68,33 @@ export function createMessagingService(
         bodyParameters,
       } = input;
 
-      // 1. Tenant validation: Look up member by BOTH id and gymId
-      const member = await prisma.member.findFirst({
-        where: {
-          id: memberId,
-          gymId,
-        },
-        select: {
-          id: true,
-          phone: true,
-          gymId: true,
-          whatsappConsentStatus: true,
-          whatsappConsentPhone: true,
-          whatsappConsentWithdrawnAt: true,
-        },
-      });
+      if (!isProviderTransportPermitted(transport)) {
+        return { ok: false, status: 'FAILED', failureReason: 'WhatsApp sending is disabled or provider transport is unavailable.', providerInvoked: false };
+      }
 
-      if (!member) {
+      const authorization = await authorizeWhatsAppRecipient(prisma, gymId, memberId);
+      if (authorization.authorized === false) {
         return {
           ok: false,
           status: 'FAILED',
-          failureReason: 'Member not found in specified gym',
+          failureReason: authorization.reason,
+          providerInvoked: false,
         };
       }
 
-      if (!member.phone || !member.phone.trim()) {
-        return {
-          ok: false,
-          status: 'FAILED',
-          failureReason: 'Member has no phone number on record',
-        };
-      }
-
-      // Enforce explicit WhatsApp consent for the current phone number.
-      if (member.whatsappConsentStatus !== 'CONSENTED') {
-        return {
-          ok: false,
-          status: 'FAILED',
-          failureReason: 'WhatsApp consent is not active',
-        };
-      }
-      if (member.whatsappConsentWithdrawnAt) {
-        return {
-          ok: false,
-          status: 'FAILED',
-          failureReason: 'WhatsApp consent has been withdrawn',
-        };
-      }
-      const currentPhone = normalizeIndianMobile(member.phone);
-      const consentPhone = normalizeIndianMobile(member.whatsappConsentPhone);
-      if (!currentPhone || !consentPhone || currentPhone !== consentPhone) {
-        return {
-          ok: false,
-          status: 'FAILED',
-          failureReason: 'WhatsApp consent does not match the current phone number',
-        };
-      }
-
-      // 2. Create QUEUED message row prior to external provider call
+      // 2. Create QUEUED message row prior to the guarded provider boundary.
       let createdMessage;
       try {
         createdMessage = await prisma.message.create({
           data: {
             gymId,
-            memberId: member.id,
+            memberId: authorization.memberId,
             type,
             status: 'QUEUED',
             channel: 'WHATSAPP',
             provider: 'meta',
             providerMessageId: null,
-            providerStatus: null,
+            providerStatus: 'pending',
             templateName: templateName.trim(),
             failureReason: null,
             deliveredAt: null,
@@ -151,88 +110,23 @@ export function createMessagingService(
           ok: false,
           status: 'FAILED',
           failureReason: 'Failed to record queued message in database',
+          providerInvoked: false,
         };
       }
 
       const messageId = createdMessage.id;
 
-      // 3. Provider invocation (Executed outside of any database transaction)
-      let providerResult: MetaProviderResult;
-      try {
-        providerResult = await whatsappProvider({
-          to: member.phone,
-          templateName,
-          languageCode,
-          bodyParameters,
-        });
-      } catch (provErr: any) {
-        providerResult = {
-          ok: false,
-          provider: 'meta',
-          failureReason: 'Unexpected provider execution error',
-          retryable: true,
-        };
-      }
+      // 3. Central gate and recipient authorization are rechecked immediately
+      // before the provider call, outside any database transaction.
+      const providerResult = await sendWhatsAppForEligibleMember(prisma, {
+        gymId, memberId, to: authorization.normalizedPhone, templateName, languageCode, bodyParameters,
+      }, transport);
 
-      // 4. Update the SAME Message row based on provider response
-      if (providerResult.ok && providerResult.providerMessageId && providerResult.providerMessageId.trim()) {
-        try {
-          await prisma.message.update({
-            where: { id: messageId },
-            data: {
-              status: 'SENT',
-              providerMessageId: providerResult.providerMessageId,
-              providerStatus: providerResult.providerStatus || 'accepted',
-              failureReason: null,
-            },
-          });
-
-          return {
-            ok: true,
-            messageId,
-            providerMessageId: providerResult.providerMessageId,
-            status: 'SENT',
-          };
-        } catch (updateErr: any) {
-          // If Meta accepted the message but local DB update failed, do NOT re-dispatch WhatsApp.
-          return {
-            ok: false,
-            messageId,
-            status: 'FAILED',
-            failureReason:
-              'Message accepted by provider, but failed to update local status',
-          };
-        }
-      } else {
-        // Provider returned failure
-        const rawReason =
-          'failureReason' in providerResult && providerResult.failureReason
-            ? providerResult.failureReason
-            : 'WhatsApp delivery failed';
-        const safeReason = rawReason
-          .replace(/bearer\s+[a-zA-Z0-9._-]+/gi, '[REDACTED]')
-          .slice(0, 255);
-
-        try {
-          await prisma.message.update({
-            where: { id: messageId },
-            data: {
-              status: 'FAILED',
-              providerStatus: 'failed',
-              failureReason: safeReason,
-            },
-          });
-        } catch (updateErr: any) {
-          // Ignore secondary DB update error
-        }
-
-        return {
-          ok: false,
-          messageId,
-          status: 'FAILED',
-          failureReason: safeReason,
-        };
-      }
+      // 4. Persist the provider result on the same queued Message row.
+      const persisted = await persistMessageProviderResult(prisma, {
+        messageId, gymId, memberId: authorization.memberId, result: providerResult,
+      });
+      return { ...persisted, providerInvoked: providerResult.providerInvoked, providerResult };
     },
   };
 }
