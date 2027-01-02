@@ -298,6 +298,27 @@ test('all internal job kinds resolve to their expected HTTPS endpoint', () => {
   assert.equal(resolveJobEndpoint('unknown', 'https://backend.example'), null);
 });
 
+test('prototype and unknown job kinds fail before making a request', async () => {
+  for (const jobKind of ['toString', 'constructor', '__proto__', 'unconfigured-job']) {
+    assert.equal(resolveJobEndpoint(jobKind, 'https://backend.example'), null, jobKind);
+
+    let called = false;
+    const exitCode = await requestInternalJob({
+      jobKind,
+      baseUrl: 'https://backend.example',
+      secret: 'test-cron-secret',
+      fetchImpl: async () => {
+        called = true;
+        return mockResponse(200, '{}');
+      },
+      log: () => undefined,
+    });
+
+    assert.equal(exitCode, 1, jobKind);
+    assert.equal(called, false, `${jobKind} must not reach fetchImpl`);
+  }
+});
+
 test('notification and receipt jobs accept only complete HTTP 200 summaries', async () => {
   const notificationSummary = {
     gymsChecked: 1,

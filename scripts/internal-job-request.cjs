@@ -174,6 +174,11 @@ function isCompletePaymentReceiptSummary(body) {
   return summary.failed === 0 && summary.unresolved === 0 && summary.backfillLimited === false;
 }
 
+function getJobConfig(jobKind) {
+  if (typeof jobKind !== 'string' || !Object.prototype.hasOwnProperty.call(JOBS, jobKind)) return null;
+  return JOBS[jobKind];
+}
+
 function getDiagnosticHeaders(headers, secrets = []) {
   const diagnostics = [];
   for (const name of DIAGNOSTIC_HEADERS) {
@@ -184,7 +189,7 @@ function getDiagnosticHeaders(headers, secrets = []) {
 }
 
 function resolveJobEndpoint(jobKind, baseUrl) {
-  const config = JOBS[jobKind];
+  const config = getJobConfig(jobKind);
   if (!config) return null;
   if (config.endpoint) return config.endpoint;
   if (!baseUrl) return null;
@@ -214,7 +219,7 @@ async function requestInternalJob({
     log('INTERNAL_CRON_SECRET is required.');
     return 1;
   }
-  const config = JOBS[jobKind];
+  const config = getJobConfig(jobKind);
   const endpoint = resolveJobEndpoint(jobKind, baseUrl);
   if (!config || !endpoint) {
     log('Internal job kind or HTTPS backend origin is invalid.');
