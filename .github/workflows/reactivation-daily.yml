@@ -10,47 +10,24 @@ jobs:
     name: Execute Daily Reactivation Job
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     concurrency:
       group: gym-member-reactivation-job
       cancel-in-progress: false
     steps:
+      - name: Check out workflow code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
       - name: Trigger Reactivation Endpoint
         env:
           INTERNAL_CRON_SECRET: ${{ secrets.INTERNAL_CRON_SECRET }}
-          BACKEND_BASE_URL: ${{ vars.BACKEND_BASE_URL }}
         run: |
           if [ -z "$INTERNAL_CRON_SECRET" ]; then
             echo "::error::INTERNAL_CRON_SECRET is not configured in repository secrets."
             exit 1
           fi
-          if [ -z "$BACKEND_BASE_URL" ]; then
-            echo "::error::BACKEND_BASE_URL is not configured in repository variables."
-            exit 1
-          fi
-          node -e 'const u = new URL(process.env.BACKEND_BASE_URL); if (u.protocol !== "https:" || u.pathname !== "/" || u.search || u.hash || u.username || u.password) process.exit(1)' || {
-            echo "::error::BACKEND_BASE_URL must be an HTTPS origin without a path or credentials."
-            exit 1
-          }
-
-          set +e
-          RESPONSE=$(curl --request POST \
-            --url "${BACKEND_BASE_URL%/}/api/internal/jobs/reactivation" \
-            --header "Authorization: Bearer $INTERNAL_CRON_SECRET" \
-            --header "Content-Type: application/json" \
-            --fail-with-body \
-            --silent \
-            --show-error \
-            --connect-timeout 10 \
-            --max-time 120)
-          CURL_EXIT=$?
-          set -e
-
-          if [ "$CURL_EXIT" -ne 0 ]; then
-            echo "::error::Reactivation job failed or returned an incomplete HTTP result (including 409/503)."
-            echo "Response details:"
-            echo "$RESPONSE"
-            exit "$CURL_EXIT"
-          fi
-          echo "Reactivation endpoint returned success. Execution summary:"
-          echo "$RESPONSE"
+          node scripts/reactivation-job-request.cjs
 
