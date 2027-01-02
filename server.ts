@@ -5358,9 +5358,7 @@ Thank you for your cooperation!`;
     return res.status(405).json({ error: 'Method Not Allowed. Use POST with Bearer token.' });
   });
 
-  // Authenticated daily dispatcher for expiry and pending dues notifications.
-  // The existing workflow is intentionally not changed; production scheduling
-  // requires a separately reviewed deployment/configuration step.
+  // Authenticated daily dispatcher scheduled by member-notifications-daily.yml.
   app.post('/api/internal/jobs/member-notifications', async (req, res) => {
     const authResult = validateInternalCronAuth(req.headers.authorization);
     if (!authResult.authorized) {
@@ -5418,7 +5416,7 @@ Thank you for your cooperation!`;
     return res.status(405).json({ error: 'Method Not Allowed. Use POST with Bearer token.' });
   });
 
-  // Durable payment receipt recovery endpoint. It is not added to a workflow by this change.
+  // Durable payment receipt recovery endpoint scheduled by payment-receipts-daily.yml.
   app.post('/api/internal/jobs/payment-receipts', async (req, res) => {
     const authResult = validateInternalCronAuth(req.headers.authorization);
     if (!authResult.authorized) return res.status(authResult.status).json({ error: authResult.error });
